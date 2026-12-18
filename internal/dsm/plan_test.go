@@ -301,3 +301,80 @@ func TestFileStationUploadPlanValidationAndMultipart(t *testing.T) {
 		t.Errorf("unexpected multipart upload: fieldsBeforeFile=%v filename=%q content=%q", fieldsBeforeFile, seenFilename, seenContent)
 	}
 }
+
+func TestActiveBackupPlanWrite(t *testing.T) {
+	var seenTaskSetName string
+	var seenTaskBackupIDs string
+
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseForm(); err != nil {
+			t.Fatalf("ParseForm: %v", err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		api := r.PostForm.Get("api")
+		method := r.PostForm.Get("method")
+		switch api + ":" + method {
+		case "SYNO.API.Auth:login":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"success": true,
+				"data":    map[string]any{"sid": "abb-sid", "synotoken": "abb-tok"},
+			})
+		case "SYNO.ActiveBackup.Task:backup":
+			seenTaskBackupIDs = r.PostForm.Get("task_ids")
+			_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "data": map[string]any{}})
+		case "SYNO.ActiveBackup.Task:set":
+			seenTaskSetName = r.PostForm.Get("task_name")
+			_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "data": map[string]any{}})
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{"success": false, "error": map[string]any{"code": 103}})
+		}
+	}))
+	defer srv.Close()
+
+	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
+	u, _ := url.Parse(srv.URL)
+	c, err := NewClient(&config.Config{
+		Token:       config.Secret("mcp-token-secret-0123456789abcdef012345"),
+		AllowWrites: true,
+		UpstreamURL: u,
+		UpstreamSecrets: map[string]config.Secret{
+			"synology_username": "service-user",
+			"synology_password": "service-password-xyz",
+		},
+		UpstreamCA: caPEM,
+	}, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := c.PlanWrite(t.Context(), "SYNO.ActiveBackup.Task", 1, "backup", map[string]any{}); !errors.Is(err, ErrInvalidParam) {
+		t.Fatalf("expected ErrInvalidParam when task_ids missing, got %v", err)
+	}
+
+	wpBackup, err := c.PlanWrite(t.Context(), "SYNO.ActiveBackup.Task", 1, "backup", map[string]any{
+		"task_ids": []any{1},
+	})
+	if err != nil {
+		t.Fatalf("PlanWrite backup failed: %v", err)
+	}
+	if _, err := c.ApplyWrite(t.Context(), wpBackup.PlanID); err != nil {
+		t.Fatalf("ApplyWrite backup failed: %v", err)
+	}
+	if seenTaskBackupIDs != "[1]" {
+		t.Errorf("seen task_ids = %q, want [1]", seenTaskBackupIDs)
+	}
+
+	wpSet, err := c.PlanWrite(t.Context(), "SYNO.ActiveBackup.Task", 1, "set", map[string]any{
+		"task_id":   2,
+		"task_name": "Laptop Daily",
+	})
+	if err != nil {
+		t.Fatalf("PlanWrite set failed: %v", err)
+	}
+	if _, err := c.ApplyWrite(t.Context(), wpSet.PlanID); err != nil {
+		t.Fatalf("ApplyWrite set failed: %v", err)
+	}
+	if seenTaskSetName != `"Laptop Daily"` {
+		t.Errorf("seen task_name = %q, want JSON-quoted %q", seenTaskSetName, `"Laptop Daily"`)
+	}
+}

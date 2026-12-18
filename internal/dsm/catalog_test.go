@@ -69,8 +69,20 @@ func TestLookupAndSearch(t *testing.T) {
 	}
 
 	cats := Categories()
-	if !slices.Contains(cats, "docker") || !slices.Contains(cats, "storage") {
+	if !slices.Contains(cats, "docker") || !slices.Contains(cats, "storage") || !slices.Contains(cats, "backup") {
 		t.Errorf("missing expected categories in %v", cats)
+	}
+
+	if ep, ok := LookupRead("SYNO.ActiveBackup.Task", "list"); !ok || ep.Category != "backup" {
+		t.Fatalf("LookupRead failed for SYNO.ActiveBackup.Task list: ok=%v ep=%+v", ok, ep)
+	}
+	if _, ok := LookupRead("SYNO.ActiveBackup.Task", "backup"); ok {
+		t.Fatal("LookupRead unexpectedly allowed write method SYNO.ActiveBackup.Task backup")
+	}
+	for _, method := range []string{"backup", "set"} {
+		if ep, ok := LookupWrite("SYNO.ActiveBackup.Task", method); !ok || !ep.Write || ep.Category != "backup" {
+			t.Fatalf("LookupWrite failed for SYNO.ActiveBackup.Task %s: ok=%v ep=%+v", method, ok, ep)
+		}
 	}
 
 	dockerMatches := Search("container", "docker")
