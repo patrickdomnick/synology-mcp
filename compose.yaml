@@ -1,0 +1,17 @@
+services:
+  synology-mcp:
+    image: ghcr.io/patrickdomnick/synology-mcp:${VERSION:-latest}
+    restart: unless-stopped
+    # Must be the owner of ./secrets.
+    user: "${PUID:?set PUID in .env}:${PGID:?set PGID in .env}"
+    # Reachable only from this machine; the DSM reverse proxy adds HTTPS.
+    ports:
+      - "127.0.0.1:${HOST_PORT:-8082}:8080"
+    environment:
+      SYNOLOGY_URL: ${SYNOLOGY_URL:-}
+    volumes:
+      - ./secrets:/run/secrets:ro
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
