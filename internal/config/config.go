@@ -21,6 +21,8 @@ type Config struct {
 	ListenAddr string
 	// Token is what MCP clients must present as a bearer token.
 	Token Secret
+	// AllowWrites enables two-step plan_write/apply_write tools when true.
+	AllowWrites bool
 	// UpstreamURL is nil until it is configured.
 	UpstreamURL *url.URL
 	// UpstreamSecrets is keyed by file name.
@@ -47,6 +49,15 @@ func Load(getenv func(string) string) (*Config, error) {
 		dir = "secrets"
 	}
 	cfg := &Config{ListenAddr: ListenAddr(getenv), UpstreamSecrets: map[string]Secret{}}
+
+	switch strings.ToLower(strings.TrimSpace(getenv("ALLOW_WRITES"))) {
+	case "", "false", "0":
+		cfg.AllowWrites = false
+	case "true", "1":
+		cfg.AllowWrites = true
+	default:
+		return nil, errors.New("ALLOW_WRITES must be true or false")
+	}
 
 	token, err := readSecret(dir, tokenFile)
 	if err != nil {

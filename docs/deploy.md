@@ -2,11 +2,9 @@
 
 Needs Container Manager and an `amd64` (x86-64) or `arm64` NAS.
 
-> These steps have not been run on a real NAS yet. Correct this page during the first deployment.
-
 1. **Publish an image.** Pushing to `main` (or pushing a `vX.Y.Z` tag) automatically runs CI, bumps the SemVer version starting at `1.0.0`, creates a GitHub release, and builds `ghcr.io/patrickdomnick/synology-mcp:<version>` (`linux/amd64` and `linux/arm64`).
-2. **Let the NAS download it.** While the package is private, the NAS must sign in to `ghcr.io` with a GitHub token that can only read packages. Enter it on the NAS yourself.
-3. **Create the project folder** on the NAS, for example `docker/synology-mcp`, with `compose.yaml` and a `.env` based on `.env.example`. Set `VERSION` to the exact version.
+2. **Let the NAS download it.** While the package is private, the NAS must sign in to `ghcr.io` with a GitHub token that can only read packages. If the GHCR package is public, Container Manager pulls it directly.
+3. **Create the project folder** on the NAS, for example `/docker/synology-mcp`, with `compose.yaml` and a `.env` based on `.env.example`. Set `VERSION` to the exact version (and optionally `ALLOW_WRITES=true` only after taking a DSM backup and locking down network access).
 4. **Add the credentials.** Copy your local `secrets` folder into the project folder. Make it readable only by the user whose IDs are in `PUID` and `PGID`. Avoid shared folders that other people can open.
 5. **Start it** in Container Manager as a project. The container should become healthy.
 6. **Add HTTPS.** In DSM's reverse proxy settings, forward an HTTPS hostname to `http://localhost:8082`. The container itself is not reachable from the network.

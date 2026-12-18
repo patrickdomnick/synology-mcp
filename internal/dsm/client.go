@@ -129,14 +129,16 @@ type CallResult struct {
 }
 
 // Client communicates with a Synology DSM instance over HTTPS using strictly
-// allowlisted read-only endpoints.
+// allowlisted endpoints.
 type Client struct {
-	baseURL    *url.URL
-	username   config.Secret
-	password   config.Secret
-	mcpToken   config.Secret
-	httpClient *http.Client
-	log        *slog.Logger
+	baseURL     *url.URL
+	username    config.Secret
+	password    config.Secret
+	mcpToken    config.Secret
+	allowWrites bool
+	httpClient  *http.Client
+	log         *slog.Logger
+	plans       *planStore
 
 	authMu      sync.Mutex
 	sid         config.Secret
@@ -199,12 +201,14 @@ func NewClient(cfg *config.Config, log *slog.Logger) (*Client, error) {
 	baseCopy.Fragment = ""
 
 	return &Client{
-		baseURL:    &baseCopy,
-		username:   username,
-		password:   password,
-		mcpToken:   cfg.Token,
-		httpClient: httpClient,
-		log:        log,
+		baseURL:     &baseCopy,
+		username:    username,
+		password:    password,
+		mcpToken:    cfg.Token,
+		allowWrites: cfg.AllowWrites,
+		httpClient:  httpClient,
+		log:         log,
+		plans:       newPlanStore(),
 	}, nil
 }
 
@@ -278,33 +282,15 @@ func copyDiscovered(src map[string]DiscoveredAPI) map[string]DiscoveredAPI {
 
 // Call executes an allowlisted read-only DSM endpoint.
 func (c *Client) Call(ctx context.Context, api string, version int, method string, params map[string]any) (CallResult, error) {
-	ep, ok := Lookup(api, method)
+	ep, ok := LookupRead(api, method)
 	if !ok {
+		if _, isWrite := LookupWrite(api, method); isWrite {
+			return CallResult{}, fmt.Errorf("%w: %s %s is a write operation; use plan_write and apply_write", ErrNotAllowed, api, method)
+		}
 		return CallResult{}, fmt.Errorf("%w: %s %s", ErrNotAllowed, api, method)
 	}
 
-	if err := validateParams(params); err != nil {
-		return CallResult{}, err
-	}
-
-	if version == 0 {
-		version = ep.DefaultVersion
-	}
-	if version < ep.MinVersion || version > ep.MaxVersion {
-		return CallResult{}, fmt.Errorf("%w: version %d outside catalogued range %d..%d for %s", ErrInvalidParam, version, ep.MinVersion, ep.MaxVersion, api)
-	}
-
-	cgiPath := cleanCGIPath(ep.Path, "entry.cgi")
-	if disc, ok := c.cachedDiscovery(api); ok {
-		if version < disc.MinVersion || version > disc.MaxVersion {
-			return CallResult{}, fmt.Errorf("%w: version %d outside NAS range %d..%d for %s", ErrInvalidParam, version, disc.MinVersion, disc.MaxVersion, api)
-		}
-		if disc.Path != "" {
-			cgiPath = cleanCGIPath(disc.Path, cgiPath)
-		}
-	}
-
-	form, err := buildFormValues(ep, version, params)
+	resolvedVersion, cgiPath, form, err := c.prepareEndpoint(ep, version, params)
 	if err != nil {
 		return CallResult{}, err
 	}
@@ -314,14 +300,55 @@ func (c *Client) Call(ctx context.Context, api string, version int, method strin
 		if err != nil {
 			return CallResult{}, err
 		}
-		return c.decodeResult(api, version, method, rawData)
+		data, err := c.decodeData(rawData)
+		if err != nil {
+			return CallResult{}, err
+		}
+		return CallResult{API: api, Version: resolvedVersion, Method: method, Data: data}, nil
 	}
 
+	data, err := c.execAuthenticatedForm(ctx, cgiPath, form)
+	if err != nil {
+		return CallResult{}, err
+	}
+	return CallResult{API: api, Version: resolvedVersion, Method: method, Data: data}, nil
+}
+
+func (c *Client) prepareEndpoint(ep Endpoint, version int, params map[string]any) (int, string, url.Values, error) {
+	if err := validateParams(params); err != nil {
+		return 0, "", nil, err
+	}
+
+	if version == 0 {
+		version = ep.DefaultVersion
+	}
+	if version < ep.MinVersion || version > ep.MaxVersion {
+		return 0, "", nil, fmt.Errorf("%w: version %d outside catalogued range %d..%d for %s", ErrInvalidParam, version, ep.MinVersion, ep.MaxVersion, ep.API)
+	}
+
+	cgiPath := cleanCGIPath(ep.Path, "entry.cgi")
+	if disc, ok := c.cachedDiscovery(ep.API); ok {
+		if version < disc.MinVersion || version > disc.MaxVersion {
+			return 0, "", nil, fmt.Errorf("%w: version %d outside NAS range %d..%d for %s", ErrInvalidParam, version, disc.MinVersion, disc.MaxVersion, ep.API)
+		}
+		if disc.Path != "" {
+			cgiPath = cleanCGIPath(disc.Path, cgiPath)
+		}
+	}
+
+	form, err := buildFormValues(ep, version, params)
+	if err != nil {
+		return 0, "", nil, err
+	}
+	return version, cgiPath, form, nil
+}
+
+func (c *Client) execAuthenticatedForm(ctx context.Context, cgiPath string, form url.Values) (any, error) {
 	var usedGen uint64
 	for attempt := 0; attempt < 2; attempt++ {
 		sid, token, gen, err := c.ensureSession(ctx, usedGen)
 		if err != nil {
-			return CallResult{}, err
+			return nil, err
 		}
 		usedGen = gen
 
@@ -335,27 +362,21 @@ func (c *Client) Call(ctx context.Context, api string, version int, method strin
 				c.log.Info("dsm session expired, re-authenticating", "code", apiErr.Code)
 				continue
 			}
-			return CallResult{}, err
+			return nil, err
 		}
-		return c.decodeResult(api, version, method, rawData)
+		return c.decodeData(rawData)
 	}
-	return CallResult{}, errors.New("unexpected retry exhaustion")
+	return nil, errors.New("unexpected retry exhaustion")
 }
 
-func (c *Client) decodeResult(api string, version int, method string, rawData json.RawMessage) (CallResult, error) {
+func (c *Client) decodeData(rawData json.RawMessage) (any, error) {
 	var decoded any
 	if len(rawData) > 0 && string(rawData) != "null" {
 		if err := json.Unmarshal(rawData, &decoded); err != nil {
-			return CallResult{}, fmt.Errorf("decoding DSM data: %w", err)
+			return nil, fmt.Errorf("decoding DSM data: %w", err)
 		}
 	}
-	redactedData := RedactValue(decoded, c.activeSecrets())
-	return CallResult{
-		API:     api,
-		Version: version,
-		Method:  method,
-		Data:    redactedData,
-	}, nil
+	return RedactValue(decoded, c.activeSecrets()), nil
 }
 
 func validateParams(params map[string]any) error {
@@ -389,6 +410,11 @@ func buildFormValues(ep Endpoint, version int, params map[string]any) (url.Value
 		s, err := formatParamValue(v)
 		if err != nil {
 			return nil, fmt.Errorf("%w: parameter %q: %v", ErrInvalidParam, k, err)
+		}
+		if spec, ok := paramSpecs[k]; ok && spec.JSONQuote {
+			if len(s) < 2 || !strings.HasPrefix(s, `"`) || !strings.HasSuffix(s, `"`) {
+				s = strconv.Quote(s)
+			}
 		}
 		form.Set(k, s)
 	}

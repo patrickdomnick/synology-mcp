@@ -8,12 +8,17 @@ import (
 
 func TestCatalogInvariants(t *testing.T) {
 	all := All()
-	if len(all) < 20 {
-		t.Fatalf("expected at least 20 catalogued endpoints, got %d", len(all))
+	reads := AllRead()
+	writes := AllWrite()
+	if len(reads) < 20 || len(writes) < 5 {
+		t.Fatalf("expected >=20 read and >=5 write endpoints, got read=%d write=%d", len(reads), len(writes))
+	}
+	if len(reads)+len(writes) != len(all) {
+		t.Fatalf("read (%d) + write (%d) != all (%d)", len(reads), len(writes), len(all))
 	}
 
 	seen := make(map[string]struct{}, len(all))
-	mutatingPrefixes := []string{"set", "create", "delete", "remove", "update", "start", "stop", "restart", "apply", "edit", "upload", "rename"}
+	mutatingPrefixes := []string{"set", "create", "delete", "remove", "update", "start", "stop", "restart", "apply", "edit", "upload", "rename", "run", "build"}
 
 	for _, ep := range all {
 		key := ep.API + "\x00" + ep.Method
@@ -35,21 +40,32 @@ func TestCatalogInvariants(t *testing.T) {
 			t.Errorf("unexpected CGI path %q for %s %s", ep.Path, ep.API, ep.Method)
 		}
 
-		lowerMethod := strings.ToLower(ep.Method)
-		for _, bad := range mutatingPrefixes {
-			if strings.HasPrefix(lowerMethod, bad) {
-				t.Errorf("mutating-looking method %q in read-only catalog for %s", ep.Method, ep.API)
+		if !ep.Write {
+			lowerMethod := strings.ToLower(ep.Method)
+			for _, bad := range mutatingPrefixes {
+				if strings.HasPrefix(lowerMethod, bad) {
+					t.Errorf("mutating-looking method %q in read-only catalog for %s", ep.Method, ep.API)
+				}
 			}
 		}
 	}
 }
 
 func TestLookupAndSearch(t *testing.T) {
-	if ep, ok := Lookup("SYNO.Core.System", "info"); !ok || ep.DefaultVersion != 3 {
+	if ep, ok := LookupRead("SYNO.Core.System", "info"); !ok || ep.DefaultVersion != 3 {
 		t.Fatalf("unexpected lookup result: ok=%v ep=%+v", ok, ep)
 	}
+	if _, ok := LookupRead("SYNO.Docker.Container", "start"); ok {
+		t.Fatal("LookupRead unexpectedly allowed write method")
+	}
+	if ep, ok := LookupWrite("SYNO.Docker.Container", "start"); !ok || !ep.Write {
+		t.Fatalf("LookupWrite failed for SYNO.Docker.Container start: ok=%v", ok)
+	}
+	if _, ok := LookupWrite("SYNO.Core.System", "info"); ok {
+		t.Fatal("LookupWrite unexpectedly returned read method")
+	}
 	if _, ok := Lookup("SYNO.Core.System", "reboot"); ok {
-		t.Fatal("Lookup unexpectedly allowed mutating method")
+		t.Fatal("Lookup unexpectedly allowed uncatalogued method")
 	}
 
 	cats := Categories()
@@ -60,6 +76,16 @@ func TestLookupAndSearch(t *testing.T) {
 	dockerMatches := Search("container", "docker")
 	if len(dockerMatches) == 0 || dockerMatches[0].API != "SYNO.Docker.Container" {
 		t.Errorf("unexpected docker search matches: %+v", dockerMatches)
+	}
+
+	writeOnly := SearchAccess("", "docker", "write")
+	if len(writeOnly) == 0 {
+		t.Fatal("expected docker write endpoints")
+	}
+	for _, ep := range writeOnly {
+		if !ep.Write {
+			t.Errorf("SearchAccess(write) returned read endpoint %s %s", ep.API, ep.Method)
+		}
 	}
 
 	multiTok := Search("smart disks", "")

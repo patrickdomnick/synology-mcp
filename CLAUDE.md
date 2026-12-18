@@ -28,10 +28,10 @@ MCP server in Go for a Synology NAS (DSM). It runs as a container on that same N
 - Keep credentials in `config.Secret`, and call `Reveal` only where the value is sent.
 - Never put them in URLs, logs, errors or tool results. Filter them out of upstream responses too.
 
-**Changes to the NAS.** The server is read-only until the user says otherwise.
-- Enforce this in the client code, with anything not known to be a read refused. Tool annotations are only hints.
-- Tools that change things come later, off by default, in two steps: one tool returns the exact request and an ID, a second applies that ID after the user approves.
-- Before the first change to a real NAS, the user needs a current DSM configuration backup and a data backup stored elsewhere. Stopping Container Manager or restarting the NAS also stops this server.
+**Changes to the NAS.** The server is read-only by default (`ALLOW_WRITES=false`).
+- Enforce read-only vs write separation in `internal/dsm` client code (`Call` refuses writes; `PlanWrite`/`ApplyWrite` require `ALLOW_WRITES=true` and an exact write allowlist entry). Tool annotations are only hints.
+- Tools that change things are off by default and run in two steps: `plan_write` returns the exact request and a single-use expiring `plan_id`, and `apply_write` executes that ID after the user approves.
+- Before enabling writes on a real NAS, the user needs a current DSM configuration backup and a data backup stored elsewhere. Stopping `ContainerManager` or restarting the NAS also stops this server.
 
 ## Design
 

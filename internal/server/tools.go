@@ -19,6 +19,8 @@ func registerTools(s *mcp.Server, cfg *config.Config, client *dsm.Client, versio
 	closedWorld := false
 	openWorld := true
 	notDestructive := false
+	destructive := true
+	notIdempotent := false
 
 	readOnlyClosed := &mcp.ToolAnnotations{
 		ReadOnlyHint:    true,
@@ -32,35 +34,53 @@ func registerTools(s *mcp.Server, cfg *config.Config, client *dsm.Client, versio
 		IdempotentHint:  true,
 		OpenWorldHint:   &openWorld,
 	}
+	planOnlyClosed := &mcp.ToolAnnotations{
+		ReadOnlyHint:    true,
+		DestructiveHint: &notDestructive,
+		IdempotentHint:  notIdempotent,
+		OpenWorldHint:   &closedWorld,
+	}
+	writeNAS := &mcp.ToolAnnotations{
+		ReadOnlyHint:    false,
+		DestructiveHint: &destructive,
+		IdempotentHint:  notIdempotent,
+		OpenWorldHint:   &openWorld,
+	}
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "server_status",
-		Description: "Report this MCP server's version, read-only mode, catalogue size, and whether its Synology connection is configured. Does not contact Synology.",
+		Description: "Report this MCP server's version, read/write mode, catalogue size, and whether its Synology connection is configured. Does not contact Synology.",
 		Annotations: readOnlyClosed,
 	}, func(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, statusOutput, error) {
+		mode := "read-only"
+		if cfg.AllowWrites {
+			mode = "read-write"
+		}
 		return nil, statusOutput{
 			Version:            version,
-			Mode:               "read-only",
+			Mode:               mode,
+			WritesEnabled:      cfg.AllowWrites,
 			UpstreamConfigured: len(cfg.Missing) == 0 && client != nil,
 			Missing:            append([]string{}, cfg.Missing...),
-			CatalogEndpoints:   len(dsm.All()),
+			CatalogEndpoints:   len(dsm.AllRead()),
+			WriteEndpoints:     len(dsm.AllWrite()),
 		}, nil
 	})
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "search_endpoints",
-		Description: "Search the read-only DSM endpoint catalogue by keyword or category, optionally including uncatalogued APIs installed on the NAS.",
+		Description: "Search the DSM endpoint catalogue by keyword, category, or access type (read/write), optionally including uncatalogued APIs installed on the NAS.",
 		Annotations: readOnlyNAS,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in searchEndpointsInput) (*mcp.CallToolResult, searchEndpointsOutput, error) {
-		return handleSearchEndpoints(ctx, client, in)
+		return handleSearchEndpoints(ctx, cfg, client, in)
 	})
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "describe_endpoint",
-		Description: "Describe a DSM API or specific (api, method) endpoint, including parameters, pagination, permissions, and whether it is callable.",
+		Description: "Describe a DSM API or specific (api, method) endpoint, including parameters, pagination, permissions, risk notes, and whether it is callable.",
 		Annotations: readOnlyNAS,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in describeEndpointInput) (*mcp.CallToolResult, describeEndpointOutput, error) {
-		return handleDescribeEndpoint(ctx, client, in)
+		return handleDescribeEndpoint(ctx, cfg, client, in)
 	})
 
 	mcp.AddTool(s, &mcp.Tool{
@@ -102,6 +122,24 @@ func registerTools(s *mcp.Server, cfg *config.Config, client *dsm.Client, versio
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in listFilteredInput) (*mcp.CallToolResult, listContainersOutput, error) {
 		return handleListContainers(ctx, client, cfg, in)
 	})
+
+	if cfg.AllowWrites {
+		mcp.AddTool(s, &mcp.Tool{
+			Name:        "plan_write",
+			Description: "Stage an allowlisted DSM write operation without executing it. Returns a single-use plan_id, parameter preview, and risk note for user approval before calling apply_write.",
+			Annotations: planOnlyClosed,
+		}, func(ctx context.Context, _ *mcp.CallToolRequest, in planWriteInput) (*mcp.CallToolResult, planWriteOutput, error) {
+			return handlePlanWrite(ctx, client, cfg, in)
+		})
+
+		mcp.AddTool(s, &mcp.Tool{
+			Name:        "apply_write",
+			Description: "Execute a previously staged write plan by plan_id after explicit user approval. Plans expire after 5 minutes and are single-use.",
+			Annotations: writeNAS,
+		}, func(ctx context.Context, _ *mcp.CallToolRequest, in applyWriteInput) (*mcp.CallToolResult, applyWriteOutput, error) {
+			return handleApplyWrite(ctx, client, cfg, in)
+		})
+	}
 }
 
 func requireClient(client *dsm.Client, cfg *config.Config) error {
@@ -119,6 +157,7 @@ func requireClient(client *dsm.Client, cfg *config.Config) error {
 type searchEndpointsInput struct {
 	Query               string `json:"query,omitempty" jsonschema:"Space-separated keywords to match against API name, method, or summary"`
 	Category            string `json:"category,omitempty" jsonschema:"Optional category filter (e.g. dsm, system, storage, packages, files, docker, users, network, security, tasks, logs)"`
+	Access              string `json:"access,omitempty" jsonschema:"Optional access filter: all (default), read, or write"`
 	IncludeUncatalogued bool   `json:"include_uncatalogued,omitempty" jsonschema:"If true and the NAS is connected, also list matching uncatalogued APIs reported by SYNO.API.Info"`
 }
 
@@ -129,6 +168,9 @@ type endpointSummary struct {
 	Summary        string `json:"summary,omitempty"`
 	DefaultVersion int    `json:"default_version,omitempty"`
 	NeedsAdmin     bool   `json:"needs_admin,omitempty"`
+	Write          bool   `json:"write,omitempty"`
+	Destructive    bool   `json:"destructive,omitempty"`
+	RiskNote       string `json:"risk_note,omitempty"`
 	Callable       bool   `json:"callable"`
 	AvailableOnNAS *bool  `json:"available_on_nas,omitempty"`
 	NASMinVersion  int    `json:"nas_min_version,omitempty"`
@@ -144,8 +186,8 @@ type searchEndpointsOutput struct {
 	Uncatalogued    []endpointSummary `json:"uncatalogued,omitempty"`
 }
 
-func handleSearchEndpoints(ctx context.Context, client *dsm.Client, in searchEndpointsInput) (*mcp.CallToolResult, searchEndpointsOutput, error) {
-	matches := dsm.Search(in.Query, in.Category)
+func handleSearchEndpoints(ctx context.Context, cfg *config.Config, client *dsm.Client, in searchEndpointsInput) (*mcp.CallToolResult, searchEndpointsOutput, error) {
+	matches := dsm.SearchAccess(in.Query, in.Category, in.Access)
 
 	var disc map[string]dsm.DiscoveredAPI
 	if client != nil {
@@ -165,7 +207,10 @@ func handleSearchEndpoints(ctx context.Context, client *dsm.Client, in searchEnd
 			Summary:        ep.Summary,
 			DefaultVersion: ep.DefaultVersion,
 			NeedsAdmin:     ep.NeedsAdmin,
-			Callable:       true,
+			Write:          ep.Write,
+			Destructive:    ep.Destructive,
+			RiskNote:       ep.RiskNote,
+			Callable:       !ep.Write || cfg.AllowWrites,
 		}
 		if disc != nil {
 			d, ok := disc[ep.API]
@@ -207,7 +252,7 @@ func handleSearchEndpoints(ctx context.Context, client *dsm.Client, in searchEnd
 				AvailableOnNAS: &avail,
 				NASMinVersion:  d.MinVersion,
 				NASMaxVersion:  d.MaxVersion,
-				Summary:        "Installed on NAS but not in the read-only allowlist",
+				Summary:        "Installed on NAS but not in the allowlist",
 			})
 		}
 	}
@@ -247,7 +292,7 @@ type describeEndpointOutput struct {
 	Note       string             `json:"note,omitempty"`
 }
 
-func handleDescribeEndpoint(ctx context.Context, client *dsm.Client, in describeEndpointInput) (*mcp.CallToolResult, describeEndpointOutput, error) {
+func handleDescribeEndpoint(ctx context.Context, cfg *config.Config, client *dsm.Client, in describeEndpointInput) (*mcp.CallToolResult, describeEndpointOutput, error) {
 	api := strings.TrimSpace(in.API)
 	method := strings.TrimSpace(in.Method)
 	if api == "" {
@@ -272,18 +317,30 @@ func handleDescribeEndpoint(ctx context.Context, client *dsm.Client, in describe
 		}
 	}
 
+	callable := false
+	hasWriteOnly := false
+	for _, ep := range eps {
+		if !ep.Write || cfg.AllowWrites {
+			callable = true
+		} else {
+			hasWriteOnly = true
+		}
+	}
+
 	out := describeEndpointOutput{
 		API:        api,
-		Callable:   len(eps) > 0,
+		Callable:   callable,
 		Endpoints:  eps,
 		Discovered: discInfo,
 	}
 	if len(eps) == 0 {
 		if discInfo != nil {
-			out.Note = "API exists on the NAS, but this (api, method) is not in the read-only allowlist and cannot be called."
+			out.Note = "API exists on the NAS, but this (api, method) is not in the allowlist and cannot be called."
 		} else {
-			out.Note = "Endpoint not found in the read-only catalogue."
+			out.Note = "Endpoint not found in the catalogue."
 		}
+	} else if !callable && hasWriteOnly {
+		out.Note = "Write endpoint is disabled because ALLOW_WRITES is false."
 	}
 	return nil, out, nil
 }
@@ -324,7 +381,7 @@ func handleCallEndpoint(ctx context.Context, client *dsm.Client, cfg *config.Con
 	params := make(map[string]any, len(in.Params)+2)
 	maps.Copy(params, in.Params)
 
-	if ep, ok := dsm.Lookup(api, method); ok && ep.Pagination != nil {
+	if ep, ok := dsm.LookupRead(api, method); ok && ep.Pagination != nil {
 		if in.Offset != nil && ep.Pagination.OffsetParam != "" {
 			if _, exists := params[ep.Pagination.OffsetParam]; !exists {
 				params[ep.Pagination.OffsetParam] = max(0, *in.Offset)
@@ -355,6 +412,80 @@ func handleCallEndpoint(ctx context.Context, client *dsm.Client, cfg *config.Con
 		TotalItems:    limited.TotalItems,
 		ReturnedItems: limited.ReturnedItems,
 		Hint:          limited.Hint,
+	}, nil
+}
+
+// --- plan_write & apply_write ---
+
+type planWriteInput struct {
+	API     string         `json:"api" jsonschema:"Allowlisted write DSM API name"`
+	Method  string         `json:"method" jsonschema:"Allowlisted write method name"`
+	Version int            `json:"version,omitempty" jsonschema:"Optional API version; defaults to the catalogue default"`
+	Params  map[string]any `json:"params,omitempty" jsonschema:"Parameters for the DSM write operation"`
+}
+
+type planWriteOutput struct {
+	Plan     dsm.WritePlan `json:"plan"`
+	NextStep string        `json:"next_step"`
+}
+
+func handlePlanWrite(ctx context.Context, client *dsm.Client, cfg *config.Config, in planWriteInput) (*mcp.CallToolResult, planWriteOutput, error) {
+	if err := requireClient(client, cfg); err != nil {
+		return nil, planWriteOutput{}, err
+	}
+	api := strings.TrimSpace(in.API)
+	method := strings.TrimSpace(in.Method)
+	if api == "" || method == "" {
+		return nil, planWriteOutput{}, errors.New("api and method are required")
+	}
+
+	wp, err := client.PlanWrite(ctx, api, in.Version, method, in.Params)
+	if err != nil {
+		return nil, planWriteOutput{}, err
+	}
+	return nil, planWriteOutput{
+		Plan:     wp,
+		NextStep: "Show the plan summary, parameters, and any risk_note to the user and obtain explicit approval before calling apply_write with this plan_id.",
+	}, nil
+}
+
+type applyWriteInput struct {
+	PlanID   string `json:"plan_id" jsonschema:"Single-use plan_id returned by plan_write"`
+	MaxBytes int    `json:"max_bytes,omitempty" jsonschema:"Maximum JSON response size in bytes (default 65536, max 262144)"`
+}
+
+type applyWriteOutput struct {
+	PlanID    string `json:"plan_id"`
+	API       string `json:"api"`
+	Version   int    `json:"version"`
+	Method    string `json:"method"`
+	Data      any    `json:"data"`
+	Truncated bool   `json:"truncated"`
+	Hint      string `json:"hint,omitempty"`
+}
+
+func handleApplyWrite(ctx context.Context, client *dsm.Client, cfg *config.Config, in applyWriteInput) (*mcp.CallToolResult, applyWriteOutput, error) {
+	if err := requireClient(client, cfg); err != nil {
+		return nil, applyWriteOutput{}, err
+	}
+	planID := strings.TrimSpace(in.PlanID)
+	if planID == "" {
+		return nil, applyWriteOutput{}, errors.New("plan_id is required")
+	}
+
+	res, err := client.ApplyWrite(ctx, planID)
+	if err != nil {
+		return nil, applyWriteOutput{}, err
+	}
+	limited := dsm.LimitSize(res.Data, in.MaxBytes)
+	return nil, applyWriteOutput{
+		PlanID:    res.PlanID,
+		API:       res.API,
+		Version:   res.Version,
+		Method:    res.Method,
+		Data:      limited.Data,
+		Truncated: limited.Truncated,
+		Hint:      limited.Hint,
 	}, nil
 }
 

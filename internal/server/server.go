@@ -49,10 +49,12 @@ func requireToken(token config.Secret, log *slog.Logger, next http.Handler) http
 
 type statusOutput struct {
 	Version            string   `json:"version"`
-	Mode               string   `json:"mode" jsonschema:"read-only: no tool can change anything"`
+	Mode               string   `json:"mode" jsonschema:"read-only or read-write"`
+	WritesEnabled      bool     `json:"writes_enabled" jsonschema:"true only when ALLOW_WRITES=true enables plan_write and apply_write"`
 	UpstreamConfigured bool     `json:"upstream_configured"`
 	Missing            []string `json:"missing" jsonschema:"settings or credential files still to be provided"`
 	CatalogEndpoints   int      `json:"catalog_endpoints" jsonschema:"number of read-only DSM endpoints in the catalogue"`
+	WriteEndpoints     int      `json:"write_endpoints" jsonschema:"number of allowlisted write DSM endpoints in the catalogue"`
 }
 
 func newMCPServer(cfg *config.Config, client *dsm.Client, version string) *mcp.Server {

@@ -83,3 +83,27 @@ func TestSecretNeverPrints(t *testing.T) {
 		t.Errorf("secret leaked: %s", out)
 	}
 }
+
+func TestLoadAllowWrites(t *testing.T) {
+	dir := secretsDir(t, map[string]string{tokenFile: testToken})
+	for raw, want := range map[string]bool{
+		"":      false,
+		"false": false,
+		"FALSE": false,
+		"0":     false,
+		"true":  true,
+		"TRUE":  true,
+		"1":     true,
+	} {
+		cfg, err := Load(env(map[string]string{"SECRETS_DIR": dir, "ALLOW_WRITES": raw}))
+		if err != nil {
+			t.Fatalf("ALLOW_WRITES=%q unexpected error: %v", raw, err)
+		}
+		if cfg.AllowWrites != want {
+			t.Errorf("ALLOW_WRITES=%q: AllowWrites = %v, want %v", raw, cfg.AllowWrites, want)
+		}
+	}
+	if _, err := Load(env(map[string]string{"SECRETS_DIR": dir, "ALLOW_WRITES": "maybe"})); err == nil {
+		t.Error("ALLOW_WRITES=maybe succeeded, want error")
+	}
+}

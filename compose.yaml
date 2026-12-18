@@ -9,6 +9,7 @@ services:
       - "127.0.0.1:${HOST_PORT:-8082}:8080"
     environment:
       SYNOLOGY_URL: ${SYNOLOGY_URL:-}
+      ALLOW_WRITES: ${ALLOW_WRITES:-false}
     volumes:
       - ./secrets:/run/secrets:ro
     read_only: true

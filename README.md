@@ -2,7 +2,7 @@
 
 A small [MCP](https://modelcontextprotocol.io) server for a Synology NAS. It aims to reach everything the DSM web API offers through a few general tools, instead of one hand-written tool per feature.
 
-**Status:** working read-only MVP. The MCP server, token authentication, curated DSM read-only client (`internal/dsm`), and all 8 read-only tools are implemented and tested (unit tests + live NAS smoke test). Deployment to a NAS container has not been tried yet.
+**Status:** deployed and verified on a Synology NAS. Read-only by default (`ALLOW_WRITES=false`), with opt-in two-step write support (`ALLOW_WRITES=true`) via `plan_write` and `apply_write`.
 
 ## Tools
 
@@ -17,6 +17,10 @@ Shortcuts:
 - `storage_summary` — Storage pools, volumes, capacity usage, and disk SMART/temperature status.
 - `list_packages` — Installed DSM packages, filterable by status or query.
 - `list_containers` — Container Manager (Docker) containers and Compose projects.
+
+Write tools (only registered when `ALLOW_WRITES=true`):
+- `plan_write` — Validate and stage an allowlisted DSM write operation without executing it; returns a single-use `plan_id`, parameter preview, and risk note for user approval.
+- `apply_write` — Execute a staged `plan_id` once after user approval (plans expire after 5 minutes).
 
 ## Run it on your computer
 
@@ -46,6 +50,7 @@ To run it on a NAS, see [docs/deploy.md](docs/deploy.md).
 | `LISTEN_ADDR` | environment | Address to listen on. Default `127.0.0.1:8080`. |
 | `SECRETS_DIR` | environment | Folder with the files below. Default `secrets`. |
 | `SYNOLOGY_URL` | environment | Address of DSM, `https` only. |
+| `ALLOW_WRITES` | environment | Enable two-step write tools (`plan_write` / `apply_write`). Default `false`. |
 | `mcp_token` | secrets folder | Token that MCP clients must send. At least 32 characters. |
 | `synology_username` | secrets folder | DSM account made just for this server. |
 | `synology_password` | secrets folder | Password of that account. |
@@ -54,6 +59,6 @@ To run it on a NAS, see [docs/deploy.md](docs/deploy.md).
 ## Security
 
 - Every MCP request needs the token. Only `/healthz` is open, and it reveals nothing.
-- The server is read-only.
+- Read-only by default; writes require `ALLOW_WRITES=true`, an exact write allowlist entry, and two-step `plan_write` → `apply_write` approval.
 - Do not expose it to the internet.
 - `tools/privacycheck` and gitleaks run before each commit and in CI, to keep credentials and details of real networks out of the repository.

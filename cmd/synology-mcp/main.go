@@ -53,6 +53,11 @@ func serve() error {
 		}
 	}
 
+	mode := "read-only"
+	if cfg.AllowWrites {
+		mode = "read-write"
+	}
+
 	srv := &http.Server{
 		Addr:              cfg.ListenAddr,
 		Handler:           server.Handler(cfg, client, version, log),
@@ -61,7 +66,7 @@ func serve() error {
 	}
 	errc := make(chan error, 1)
 	go func() { errc <- srv.ListenAndServe() }()
-	log.Info("listening", "addr", cfg.ListenAddr, "version", version)
+	log.Info("listening", "addr", cfg.ListenAddr, "version", version, "mode", mode)
 
 	select {
 	case err := <-errc:

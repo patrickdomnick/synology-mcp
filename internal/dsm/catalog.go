@@ -12,6 +12,7 @@ type Param struct {
 	Type        string `json:"type"`
 	Required    bool   `json:"required"`
 	Default     string `json:"default,omitempty"`
+	JSONQuote   bool   `json:"json_quote,omitempty"`
 	Description string `json:"description"`
 }
 
@@ -24,7 +25,7 @@ type PaginationSpec struct {
 	ResultKey    string `json:"result_key,omitempty"`
 }
 
-// Endpoint describes a single catalogued read-only DSM API method.
+// Endpoint describes a single catalogued DSM API method.
 type Endpoint struct {
 	API             string          `json:"api"`
 	Method          string          `json:"method"`
@@ -39,6 +40,9 @@ type Endpoint struct {
 	Pagination      *PaginationSpec `json:"pagination,omitempty"`
 	NeedsAdmin      bool            `json:"needs_admin"`
 	Unauthenticated bool            `json:"unauthenticated,omitempty"`
+	Write           bool            `json:"write,omitempty"`
+	Destructive     bool            `json:"destructive,omitempty"`
+	RiskNote        string          `json:"risk_note,omitempty"`
 }
 
 // DiscoveredAPI describes an API entry returned by SYNO.API.Info query=all.
@@ -592,6 +596,342 @@ var catalog = []Endpoint{
 		Category:       "logs",
 		Summary:        "Get the latest system log summary entries",
 	},
+
+	// --- write endpoints (opt-in via ALLOW_WRITES=true; only via plan_write -> apply_write) ---
+	{
+		API:            "SYNO.Docker.Container",
+		Method:         "start",
+		MinVersion:     1,
+		MaxVersion:     1,
+		DefaultVersion: 1,
+		Path:           "entry.cgi",
+		Category:       "docker",
+		Summary:        "Start a Container Manager container",
+		NeedsAdmin:     true,
+		Write:          true,
+		Params: []Param{
+			{Name: "name", Type: "string", Required: true, Description: "Exact container name."},
+		},
+	},
+	{
+		API:            "SYNO.Docker.Container",
+		Method:         "stop",
+		MinVersion:     1,
+		MaxVersion:     1,
+		DefaultVersion: 1,
+		Path:           "entry.cgi",
+		Category:       "docker",
+		Summary:        "Stop a running Container Manager container",
+		NeedsAdmin:     true,
+		Write:          true,
+		Destructive:    true,
+		RiskNote:       "Stopping the synology-mcp container disconnects this MCP server.",
+		Params: []Param{
+			{Name: "name", Type: "string", Required: true, Description: "Exact container name."},
+		},
+	},
+	{
+		API:            "SYNO.Docker.Container",
+		Method:         "restart",
+		MinVersion:     1,
+		MaxVersion:     1,
+		DefaultVersion: 1,
+		Path:           "entry.cgi",
+		Category:       "docker",
+		Summary:        "Restart a Container Manager container",
+		NeedsAdmin:     true,
+		Write:          true,
+		RiskNote:       "Restarting a container temporarily interrupts its service.",
+		Params: []Param{
+			{Name: "name", Type: "string", Required: true, Description: "Exact container name."},
+		},
+	},
+	{
+		API:            "SYNO.Docker.Project",
+		Method:         "start",
+		MinVersion:     1,
+		MaxVersion:     1,
+		DefaultVersion: 1,
+		Path:           "entry.cgi",
+		Category:       "docker",
+		Summary:        "Start a Container Manager Compose project",
+		NeedsAdmin:     true,
+		Write:          true,
+		Params: []Param{
+			{Name: "id", Type: "string", Required: true, JSONQuote: true, Description: "Project UUID from SYNO.Docker.Project list."},
+		},
+	},
+	{
+		API:            "SYNO.Docker.Project",
+		Method:         "stop",
+		MinVersion:     1,
+		MaxVersion:     1,
+		DefaultVersion: 1,
+		Path:           "entry.cgi",
+		Category:       "docker",
+		Summary:        "Stop a Container Manager Compose project",
+		NeedsAdmin:     true,
+		Write:          true,
+		Destructive:    true,
+		RiskNote:       "Stopping the synology-mcp project stops this MCP server.",
+		Params: []Param{
+			{Name: "id", Type: "string", Required: true, JSONQuote: true, Description: "Project UUID from SYNO.Docker.Project list."},
+		},
+	},
+	{
+		API:            "SYNO.Docker.Project",
+		Method:         "restart",
+		MinVersion:     1,
+		MaxVersion:     1,
+		DefaultVersion: 1,
+		Path:           "entry.cgi",
+		Category:       "docker",
+		Summary:        "Restart a Container Manager Compose project",
+		NeedsAdmin:     true,
+		Write:          true,
+		RiskNote:       "Restarting a project temporarily interrupts its containers.",
+		Params: []Param{
+			{Name: "id", Type: "string", Required: true, JSONQuote: true, Description: "Project UUID from SYNO.Docker.Project list."},
+		},
+	},
+	{
+		API:            "SYNO.Docker.Project",
+		Method:         "build",
+		MinVersion:     1,
+		MaxVersion:     1,
+		DefaultVersion: 1,
+		Path:           "entry.cgi",
+		Category:       "docker",
+		Summary:        "Build or recreate a Container Manager Compose project",
+		NeedsAdmin:     true,
+		Write:          true,
+		RiskNote:       "Rebuilds and recreates containers defined by the project's compose.yaml.",
+		Params: []Param{
+			{Name: "id", Type: "string", Required: true, JSONQuote: true, Description: "Project UUID from SYNO.Docker.Project list."},
+		},
+	},
+	{
+		API:            "SYNO.Core.Package.Control",
+		Method:         "start",
+		MinVersion:     1,
+		MaxVersion:     1,
+		DefaultVersion: 1,
+		Path:           "entry.cgi",
+		Category:       "packages",
+		Summary:        "Start an installed DSM package",
+		NeedsAdmin:     true,
+		Write:          true,
+		Params: []Param{
+			{Name: "id", Type: "string", Required: true, Description: "Package ID (for example \"ContainerManager\")."},
+		},
+	},
+	{
+		API:            "SYNO.Core.Package.Control",
+		Method:         "stop",
+		MinVersion:     1,
+		MaxVersion:     1,
+		DefaultVersion: 1,
+		Path:           "entry.cgi",
+		Category:       "packages",
+		Summary:        "Stop a running DSM package",
+		NeedsAdmin:     true,
+		Write:          true,
+		Destructive:    true,
+		RiskNote:       "Stopping ContainerManager also stops this MCP server container.",
+		Params: []Param{
+			{Name: "id", Type: "string", Required: true, Description: "Package ID."},
+		},
+	},
+	{
+		API:            "SYNO.Core.TaskScheduler",
+		Method:         "run",
+		MinVersion:     1,
+		MaxVersion:     4,
+		DefaultVersion: 2,
+		Path:           "entry.cgi",
+		Category:       "tasks",
+		Summary:        "Run one or more DSM Task Scheduler tasks immediately",
+		NeedsAdmin:     true,
+		Write:          true,
+		RiskNote:       "Executes the configured task script or action immediately on the NAS.",
+		Params: []Param{
+			{Name: "tasks", Type: "json_array", Required: true, Description: "JSON array of task IDs, e.g. [1]."},
+		},
+	},
+	{
+		API:            "SYNO.Core.TaskScheduler",
+		Method:         "set_enable",
+		MinVersion:     1,
+		MaxVersion:     4,
+		DefaultVersion: 2,
+		Path:           "entry.cgi",
+		Category:       "tasks",
+		Summary:        "Enable or disable DSM Task Scheduler tasks",
+		NeedsAdmin:     true,
+		Write:          true,
+		Params: []Param{
+			{Name: "status", Type: "json_array", Required: true, Description: "JSON array of {\"id\": <int>, \"enable\": <bool>} objects."},
+		},
+	},
+	{
+		API:            "SYNO.FileStation.CreateFolder",
+		Method:         "create",
+		MinVersion:     1,
+		MaxVersion:     2,
+		DefaultVersion: 2,
+		Path:           "entry.cgi",
+		Category:       "files",
+		Summary:        "Create a folder inside a File Station shared folder",
+		Write:          true,
+		Params: []Param{
+			{Name: "folder_path", Type: "json_array", Required: true, Description: "Parent folder path(s) as JSON array, e.g. [\"/docker\"]."},
+			{Name: "name", Type: "json_array", Required: true, Description: "New folder name(s) as JSON array, e.g. [\"new-dir\"]."},
+			{Name: "force_parent", Type: "boolean", Default: "false", Description: "Create missing parent folders if true."},
+		},
+	},
+	{
+		API:            "SYNO.FileStation.Rename",
+		Method:         "rename",
+		MinVersion:     1,
+		MaxVersion:     2,
+		DefaultVersion: 2,
+		Path:           "entry.cgi",
+		Category:       "files",
+		Summary:        "Rename a file or folder in File Station",
+		Write:          true,
+		Destructive:    true,
+		RiskNote:       "Renaming active files or folders can break running services or shares.",
+		Params: []Param{
+			{Name: "path", Type: "json_array", Required: true, Description: "Target path(s) as JSON array."},
+			{Name: "name", Type: "json_array", Required: true, Description: "New name(s) as JSON array."},
+		},
+	},
+	{
+		API:            "SYNO.Core.AppPortal.ReverseProxy",
+		Method:         "create",
+		MinVersion:     1,
+		MaxVersion:     1,
+		DefaultVersion: 1,
+		Path:           "entry.cgi",
+		Category:       "network",
+		Summary:        "Create a DSM Reverse Proxy rule",
+		NeedsAdmin:     true,
+		Write:          true,
+		RiskNote:       "Attaching an Access Control profile is recommended for any exposed endpoint.",
+		Params: []Param{
+			{Name: "entry", Type: "json_object", Required: true, Description: "Reverse proxy rule JSON object (description, frontend, backend)."},
+		},
+	},
+	{
+		API:            "SYNO.Core.AppPortal.ReverseProxy",
+		Method:         "update",
+		MinVersion:     1,
+		MaxVersion:     1,
+		DefaultVersion: 1,
+		Path:           "entry.cgi",
+		Category:       "network",
+		Summary:        "Update an existing DSM Reverse Proxy rule",
+		NeedsAdmin:     true,
+		Write:          true,
+		Destructive:    true,
+		RiskNote:       "Modifying the synology-mcp reverse proxy rule can cut off access to this server.",
+		Params: []Param{
+			{Name: "entry", Type: "json_object", Required: true, Description: "Full reverse proxy rule JSON object including UUID."},
+		},
+	},
+	{
+		API:            "SYNO.Core.AppPortal.ReverseProxy",
+		Method:         "delete",
+		MinVersion:     1,
+		MaxVersion:     1,
+		DefaultVersion: 1,
+		Path:           "entry.cgi",
+		Category:       "network",
+		Summary:        "Delete one or more DSM Reverse Proxy rules",
+		NeedsAdmin:     true,
+		Write:          true,
+		Destructive:    true,
+		RiskNote:       "Deleting a reverse proxy rule immediately stops forwarding traffic for that endpoint.",
+		Params: []Param{
+			{Name: "UUID", Type: "json_array", Required: true, Description: "JSON array of reverse proxy rule UUIDs."},
+		},
+	},
+	{
+		API:            "SYNO.Core.AppPortal.AccessControl",
+		Method:         "create",
+		MinVersion:     1,
+		MaxVersion:     1,
+		DefaultVersion: 1,
+		Path:           "entry.cgi",
+		Category:       "security",
+		Summary:        "Create a DSM Reverse Proxy Access Control profile",
+		NeedsAdmin:     true,
+		Write:          true,
+		Params: []Param{
+			{Name: "entry", Type: "json_object", Required: true, Description: "Access control profile JSON object (name, rules)."},
+		},
+	},
+	{
+		API:            "SYNO.Core.AppPortal.AccessControl",
+		Method:         "update",
+		MinVersion:     1,
+		MaxVersion:     1,
+		DefaultVersion: 1,
+		Path:           "entry.cgi",
+		Category:       "security",
+		Summary:        "Update an existing DSM Reverse Proxy Access Control profile",
+		NeedsAdmin:     true,
+		Write:          true,
+		Destructive:    true,
+		RiskNote:       "Removing your client IP from the active profile will immediately lock out MCP access.",
+		Params: []Param{
+			{Name: "entry", Type: "json_object", Required: true, Description: "Access control profile JSON object including UUID."},
+		},
+	},
+	{
+		API:            "SYNO.Core.AppPortal.AccessControl",
+		Method:         "delete",
+		MinVersion:     1,
+		MaxVersion:     1,
+		DefaultVersion: 1,
+		Path:           "entry.cgi",
+		Category:       "security",
+		Summary:        "Delete DSM Reverse Proxy Access Control profiles",
+		NeedsAdmin:     true,
+		Write:          true,
+		Destructive:    true,
+		RiskNote:       "Deleting an Access Control profile removes IP restrictions on any rule using it.",
+		Params: []Param{
+			{Name: "UUID", Type: "json_array", Required: true, Description: "JSON array of Access Control profile UUIDs."},
+		},
+	},
+	{
+		API:            "SYNO.Core.DDNS.Record",
+		Method:         "update_now",
+		MinVersion:     1,
+		MaxVersion:     1,
+		DefaultVersion: 1,
+		Path:           "entry.cgi",
+		Category:       "network",
+		Summary:        "Trigger an immediate DDNS record update",
+		NeedsAdmin:     true,
+		Write:          true,
+		Params: []Param{
+			{Name: "id", Type: "string", Required: true, Description: "DDNS record ID from SYNO.Core.DDNS.Record list."},
+		},
+	},
+	{
+		API:            "SYNO.Core.Hardware.BeepControl",
+		Method:         "stop",
+		MinVersion:     1,
+		MaxVersion:     1,
+		DefaultVersion: 1,
+		Path:           "entry.cgi",
+		Category:       "system",
+		Summary:        "Silence the NAS hardware buzzer beep",
+		NeedsAdmin:     true,
+		Write:          true,
+	},
 }
 
 var catalogIndex = buildCatalogIndex()
@@ -604,10 +944,28 @@ func buildCatalogIndex() map[string]Endpoint {
 	return idx
 }
 
-// Lookup returns the catalogued endpoint for an exact (api, method) pair.
+// Lookup returns the catalogued endpoint (read or write) for an exact (api, method) pair.
 func Lookup(api, method string) (Endpoint, bool) {
 	ep, ok := catalogIndex[api+"\x00"+method]
 	return ep, ok
+}
+
+// LookupRead returns the catalogued read-only endpoint for an exact (api, method) pair.
+func LookupRead(api, method string) (Endpoint, bool) {
+	ep, ok := catalogIndex[api+"\x00"+method]
+	if !ok || ep.Write {
+		return Endpoint{}, false
+	}
+	return ep, true
+}
+
+// LookupWrite returns the catalogued write endpoint for an exact (api, method) pair.
+func LookupWrite(api, method string) (Endpoint, bool) {
+	ep, ok := catalogIndex[api+"\x00"+method]
+	if !ok || !ep.Write {
+		return Endpoint{}, false
+	}
+	return ep, true
 }
 
 // ByAPI returns all catalogued endpoints matching the given API name.
@@ -621,10 +979,32 @@ func ByAPI(api string) []Endpoint {
 	return out
 }
 
-// All returns a copy of all catalogued read-only endpoints.
+// All returns a copy of all catalogued endpoints (read and write).
 func All() []Endpoint {
 	out := make([]Endpoint, len(catalog))
 	copy(out, catalog)
+	return out
+}
+
+// AllRead returns a copy of all catalogued read-only endpoints.
+func AllRead() []Endpoint {
+	var out []Endpoint
+	for _, ep := range catalog {
+		if !ep.Write {
+			out = append(out, ep)
+		}
+	}
+	return out
+}
+
+// AllWrite returns a copy of all catalogued write endpoints.
+func AllWrite() []Endpoint {
+	var out []Endpoint
+	for _, ep := range catalog {
+		if ep.Write {
+			out = append(out, ep)
+		}
+	}
 	return out
 }
 
@@ -645,11 +1025,27 @@ func Categories() []string {
 
 // Search filters catalogued endpoints by optional category and space-separated query tokens.
 func Search(query, category string) []Endpoint {
+	return SearchAccess(query, category, "all")
+}
+
+// SearchAccess filters catalogued endpoints by category, query tokens, and access ("all", "read", or "write").
+func SearchAccess(query, category, access string) []Endpoint {
 	category = strings.TrimSpace(strings.ToLower(category))
+	access = strings.TrimSpace(strings.ToLower(access))
 	tokens := strings.Fields(strings.ToLower(query))
 
 	var out []Endpoint
 	for _, ep := range catalog {
+		switch access {
+		case "read":
+			if ep.Write {
+				continue
+			}
+		case "write":
+			if !ep.Write {
+				continue
+			}
+		}
 		if category != "" && strings.ToLower(ep.Category) != category {
 			continue
 		}

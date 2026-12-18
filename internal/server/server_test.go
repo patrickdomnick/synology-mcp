@@ -26,7 +26,7 @@ func testServer(t *testing.T) *httptest.Server {
 	return ts
 }
 
-func testServerWithMockDSM(t *testing.T) (*httptest.Server, *dsm.Client) {
+func testServerWithMockDSM(t *testing.T, allowWrites bool) (*httptest.Server, *dsm.Client) {
 	t.Helper()
 	dsmSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if err := r.ParseForm(); err != nil {
@@ -40,17 +40,20 @@ func testServerWithMockDSM(t *testing.T) (*httptest.Server, *dsm.Client) {
 		switch api + ":" + method {
 		case "SYNO.API.Info:query":
 			data = map[string]any{
-				"SYNO.Core.System":          map[string]any{"path": "entry.cgi", "minVersion": 1, "maxVersion": 3},
-				"SYNO.Storage.CGI.Storage":  map[string]any{"path": "entry.cgi", "minVersion": 1, "maxVersion": 1},
-				"SYNO.Core.Package":         map[string]any{"path": "entry.cgi", "minVersion": 1, "maxVersion": 2},
-				"SYNO.Docker.Container":     map[string]any{"path": "entry.cgi", "minVersion": 1, "maxVersion": 1},
-				"SYNO.Docker.Project":       map[string]any{"path": "entry.cgi", "minVersion": 1, "maxVersion": 1},
-				"SYNO.Unknown.WriteExample": map[string]any{"path": "entry.cgi", "minVersion": 1, "maxVersion": 1},
+				"SYNO.Core.System":               map[string]any{"path": "entry.cgi", "minVersion": 1, "maxVersion": 3},
+				"SYNO.Storage.CGI.Storage":       map[string]any{"path": "entry.cgi", "minVersion": 1, "maxVersion": 1},
+				"SYNO.Core.Package":              map[string]any{"path": "entry.cgi", "minVersion": 1, "maxVersion": 2},
+				"SYNO.Docker.Container":          map[string]any{"path": "entry.cgi", "minVersion": 1, "maxVersion": 1},
+				"SYNO.Docker.Project":            map[string]any{"path": "entry.cgi", "minVersion": 1, "maxVersion": 1},
+				"SYNO.Core.Hardware.BeepControl": map[string]any{"path": "entry.cgi", "minVersion": 1, "maxVersion": 1},
+				"SYNO.Unknown.WriteExample":      map[string]any{"path": "entry.cgi", "minVersion": 1, "maxVersion": 1},
 			}
 		case "SYNO.API.Auth:login":
 			data = map[string]any{"sid": "mock-sid-012345", "synotoken": "mock-syno-token"}
 		case "SYNO.API.Auth:logout":
 			data = map[string]any{}
+		case "SYNO.Core.Hardware.BeepControl:stop":
+			data = map[string]any{"silenced": true}
 		case "SYNO.Core.System:info":
 			data = map[string]any{
 				"model":               "DS920+",
@@ -124,6 +127,7 @@ func testServerWithMockDSM(t *testing.T) (*httptest.Server, *dsm.Client) {
 	}
 	cfg := &config.Config{
 		Token:       testToken,
+		AllowWrites: allowWrites,
 		UpstreamURL: u,
 		UpstreamSecrets: map[string]config.Secret{
 			"synology_username": "mcp-reader",
@@ -217,13 +221,16 @@ func TestStatusTool(t *testing.T) {
 	}
 	var got statusOutput
 	decodeStructured(t, res, &got)
-	if got.Version != "test" || got.Mode != "read-only" || got.UpstreamConfigured || got.CatalogEndpoints == 0 {
+	if got.Version != "test" || got.Mode != "read-only" || got.WritesEnabled || got.UpstreamConfigured || got.CatalogEndpoints == 0 || got.WriteEndpoints == 0 {
 		t.Errorf("unexpected status: %+v", got)
+	}
+	if len(tools.Tools) != 8 {
+		t.Errorf("expected 8 read-only tools when ALLOW_WRITES=false, got %d", len(tools.Tools))
 	}
 }
 
 func TestAllMCPToolsWithMockDSM(t *testing.T) {
-	ts, dsmClient := testServerWithMockDSM(t)
+	ts, dsmClient := testServerWithMockDSM(t, false)
 	defer func() { _ = dsmClient.Close(t.Context()) }()
 
 	mcpClient := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "0"}, nil)
@@ -336,6 +343,97 @@ func TestAllMCPToolsWithMockDSM(t *testing.T) {
 	decodeStructured(t, ctrRes, &ctrOut)
 	if !ctrOut.DockerInstalled || ctrOut.TotalContainers != 2 || len(ctrOut.Containers) != 1 || len(ctrOut.Projects) != 1 {
 		t.Errorf("unexpected list_containers: %+v", ctrOut)
+	}
+}
+
+func TestTwoStepWriteToolsWithMockDSM(t *testing.T) {
+	ts, dsmClient := testServerWithMockDSM(t, true)
+	defer func() { _ = dsmClient.Close(t.Context()) }()
+
+	mcpClient := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "0"}, nil)
+	session, err := mcpClient.Connect(t.Context(), &mcp.StreamableClientTransport{
+		Endpoint:             ts.URL + "/mcp",
+		HTTPClient:           &http.Client{Transport: withToken{}},
+		DisableStandaloneSSE: true,
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+
+	tools, err := session.ListTools(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tools.Tools) != 10 {
+		t.Fatalf("expected 10 tools when ALLOW_WRITES=true, got %d", len(tools.Tools))
+	}
+	byName := make(map[string]*mcp.Tool, len(tools.Tools))
+	for _, tool := range tools.Tools {
+		byName[tool.Name] = tool
+	}
+	if byName["plan_write"] == nil || !byName["plan_write"].Annotations.ReadOnlyHint {
+		t.Errorf("plan_write must exist and have ReadOnlyHint=true")
+	}
+	if byName["apply_write"] == nil || byName["apply_write"].Annotations.ReadOnlyHint {
+		t.Errorf("apply_write must exist and have ReadOnlyHint=false")
+	}
+
+	// server_status reports read-write mode
+	stRes, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "server_status"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var st statusOutput
+	decodeStructured(t, stRes, &st)
+	if st.Mode != "read-write" || !st.WritesEnabled {
+		t.Errorf("unexpected status in read-write mode: %+v", st)
+	}
+
+	// call_endpoint still refuses write endpoints even when ALLOW_WRITES=true
+	refused, err := session.CallTool(t.Context(), &mcp.CallToolParams{
+		Name:      "call_endpoint",
+		Arguments: map[string]any{"api": "SYNO.Core.Hardware.BeepControl", "method": "stop"},
+	})
+	if err == nil && (refused == nil || !refused.IsError) {
+		t.Fatal("call_endpoint must refuse write endpoint even when ALLOW_WRITES=true")
+	}
+
+	// Step 1: plan_write
+	planRes, err := session.CallTool(t.Context(), &mcp.CallToolParams{
+		Name:      "plan_write",
+		Arguments: map[string]any{"api": "SYNO.Core.Hardware.BeepControl", "method": "stop"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var planOut planWriteOutput
+	decodeStructured(t, planRes, &planOut)
+	if planOut.Plan.PlanID == "" {
+		t.Fatal("expected non-empty plan_id")
+	}
+
+	// Step 2: apply_write
+	applyRes, err := session.CallTool(t.Context(), &mcp.CallToolParams{
+		Name:      "apply_write",
+		Arguments: map[string]any{"plan_id": planOut.Plan.PlanID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var applyOut applyWriteOutput
+	decodeStructured(t, applyRes, &applyOut)
+	if applyOut.PlanID != planOut.Plan.PlanID || applyOut.API != "SYNO.Core.Hardware.BeepControl" {
+		t.Errorf("unexpected apply_write output: %+v", applyOut)
+	}
+
+	// Reusing plan_id must fail
+	reused, err := session.CallTool(t.Context(), &mcp.CallToolParams{
+		Name:      "apply_write",
+		Arguments: map[string]any{"plan_id": planOut.Plan.PlanID},
+	})
+	if err == nil && (reused == nil || !reused.IsError) {
+		t.Fatal("reusing plan_id must fail")
 	}
 }
 
