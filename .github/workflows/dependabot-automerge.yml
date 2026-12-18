@@ -11,7 +11,8 @@ jobs:
   merge:
     if: >-
       github.event.workflow_run.event == 'pull_request' &&
-      github.event.workflow_run.conclusion == 'success'
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.actor.login == 'dependabot[bot]'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -19,24 +20,64 @@ jobs:
     outputs:
       merged: ${{ steps.merge.outputs.merged }}
     steps:
-      - name: Merge verified Dependabot PR
+      - name: Checkout classifier from default branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          sparse-checkout: |
+            go.mod
+            tools/dependabotcheck
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Evaluate & merge verified Dependabot PR
         id: merge
+        shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
           REPO: ${{ github.repository }}
+          BASE_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
-          pr_number=$(gh api "repos/${REPO}/pulls?state=open&per_page=100" \
-            --jq ".[] | select(.head.sha == \"${HEAD_SHA}\" and .user.login == \"dependabot[bot]\" and .head.repo.full_name == \"${REPO}\" and .base.ref == \"main\" and .draft == false) | .number" \
-            | head -n 1)
-          if [ -z "${pr_number}" ]; then
+          pr_json=$(gh api "repos/${REPO}/pulls?state=open&base=${BASE_BRANCH}&per_page=100" \
+            | jq -c --arg sha "${HEAD_SHA}" --arg repo "${REPO}" --arg base "${BASE_BRANCH}" \
+              '[.[] | select(.head.sha == $sha and .user.login == "dependabot[bot]" and .head.repo.full_name == $repo and .base.ref == $base and .draft == false)][0] // empty')
+          if [ -z "${pr_json}" ]; then
             echo "No matching open Dependabot PR for ${HEAD_SHA}"
             echo "merged=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          gh pr merge "${pr_number}" --repo "${REPO}" --squash --delete-branch
-          echo "merged=true" >> "$GITHUB_OUTPUT"
+
+          pr_number=$(printf '%s' "${pr_json}" | jq -r '.number')
+          pr_title=$(printf '%s' "${pr_json}" | jq -r '.title')
+          decision=$(printf '%s' "${pr_json}" | go run ./tools/dependabotcheck)
+          echo "PR #${pr_number} (${pr_title}) -> ${decision}"
+
+          allow=$(printf '%s' "${decision}" | jq -r '.allow_auto_merge')
+          reason=$(printf '%s' "${decision}" | jq -r '.reason')
+          if [ "${allow}" = "true" ]; then
+            gh pr merge "${pr_number}" --repo "${REPO}" --squash --delete-branch --match-head-commit "${HEAD_SHA}"
+            echo "merged=true" >> "$GITHUB_OUTPUT"
+          else
+            marker="<!-- dependabot-major-hold -->"
+            has_marker=$(gh api "repos/${REPO}/issues/${pr_number}/comments" \
+              | jq -r --arg m "${marker}" 'any(.[]; (.body // "") | contains($m))')
+            if [ "${has_marker}" != "true" ]; then
+              majors=$(printf '%s' "${decision}" | jq -r '.major_bumps | map("`" + . + "`") | join(", ")')
+              if [ -n "${majors}" ]; then
+                detail="Detected major bump(s): ${majors}."
+              else
+                detail="Reason: \`${reason}\`."
+              fi
+              msg="${marker}"$'\n'"✅ **CI** passed for commit \`${HEAD_SHA:0:7}\`."$'\n\n'"Held from auto-merge for human review — ${detail}"
+              gh pr comment "${pr_number}" --repo "${REPO}" --body "${msg}"
+            fi
+            echo "merged=false" >> "$GITHUB_OUTPUT"
+          fi
 
   release:
     needs: merge
