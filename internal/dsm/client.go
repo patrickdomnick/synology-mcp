@@ -230,7 +230,7 @@ func (c *Client) Discover(ctx context.Context) (map[string]DiscoveredAPI, error)
 		"method":  {"query"},
 		"query":   {"all"},
 	}
-	rawData, err := c.doRaw(ctx, "query.cgi", form, "")
+	rawData, err := c.doRaw(ctx, "query.cgi", form, "", c.activeSecrets())
 	if err != nil {
 		return nil, err
 	}
@@ -298,7 +298,7 @@ func (c *Client) Call(ctx context.Context, api string, version int, method strin
 	}
 
 	if ep.Unauthenticated {
-		rawData, err := c.doRaw(ctx, cgiPath, form, "")
+		rawData, err := c.doRaw(ctx, cgiPath, form, "", c.activeSecrets())
 		if err != nil {
 			return CallResult{}, err
 		}
@@ -365,7 +365,8 @@ func (c *Client) execAuthenticatedForm(ctx context.Context, cgiPath string, form
 		callForm := cloneValues(form)
 		callForm.Set("_sid", sid.Reveal())
 
-		rawData, err := c.doRaw(ctx, cgiPath, callForm, token.Reveal())
+		secrets := []string{c.password.Reveal(), sid.Reveal(), token.Reveal(), c.mcpToken.Reveal()}
+		rawData, err := c.doRaw(ctx, cgiPath, callForm, token.Reveal(), secrets)
 		if err != nil {
 			var apiErr *APIError
 			if attempt == 0 && errors.As(err, &apiErr) && isSessionExpiredCode(apiErr.Code) {
@@ -507,7 +508,7 @@ func (c *Client) ensureSession(ctx context.Context, needNewerThan uint64) (confi
 		"format":            {"sid"},
 		"enable_syno_token": {"yes"},
 	}
-	rawData, err := c.doRaw(ctx, "entry.cgi", form, "")
+	rawData, err := c.doRaw(ctx, "entry.cgi", form, "", c.activeSecretsLocked())
 	if err != nil {
 		var apiErr *APIError
 		if errors.As(err, &apiErr) && isAuthFailureCode(apiErr.Code) {
@@ -555,20 +556,23 @@ func (c *Client) Close(ctx context.Context) error {
 		"method":  {"logout"},
 		"_sid":    {sid.Reveal()},
 	}
-	_, err := c.doRaw(ctx, "entry.cgi", form, token.Reveal())
+	secrets := []string{c.password.Reveal(), sid.Reveal(), token.Reveal(), c.mcpToken.Reveal()}
+	_, err := c.doRaw(ctx, "entry.cgi", form, token.Reveal(), secrets)
 	if err != nil {
-		return RedactError(err, c.password.Reveal(), sid.Reveal(), token.Reveal(), c.mcpToken.Reveal())
+		return RedactError(err, secrets...)
 	}
 	c.log.Info("dsm session closed")
 	return nil
 }
 
+func (c *Client) activeSecretsLocked() []string {
+	return []string{c.password.Reveal(), c.sid.Reveal(), c.synoToken.Reveal(), c.mcpToken.Reveal()}
+}
+
 func (c *Client) activeSecrets() []string {
 	c.authMu.Lock()
-	sid := c.sid.Reveal()
-	tok := c.synoToken.Reveal()
-	c.authMu.Unlock()
-	return []string{c.password.Reveal(), sid, tok, c.mcpToken.Reveal()}
+	defer c.authMu.Unlock()
+	return c.activeSecretsLocked()
 }
 
 func (c *Client) execAuthenticatedMultipart(ctx context.Context, cgiPath string, version int, spec *uploadSpec) (any, error) {
@@ -595,6 +599,7 @@ func (c *Client) execAuthenticatedMultipart(ctx context.Context, cgiPath string,
 }
 
 func (c *Client) doMultipart(ctx context.Context, cgiPath string, version int, spec *uploadSpec, sid, synoToken string) (json.RawMessage, error) {
+	secrets := []string{c.password.Reveal(), sid, synoToken, c.mcpToken.Reveal()}
 	var bodyBuf bytes.Buffer
 	mw := multipart.NewWriter(&bodyBuf)
 	// DSM SYNO.FileStation.Upload requires all form fields before the file part.
@@ -609,18 +614,18 @@ func (c *Client) doMultipart(ctx context.Context, cgiPath string, version int, s
 	}
 	for _, f := range fields {
 		if err := mw.WriteField(f.k, f.v); err != nil {
-			return nil, RedactError(err, c.activeSecrets()...)
+			return nil, RedactError(err, secrets...)
 		}
 	}
 	part, err := mw.CreateFormFile("file", spec.Filename)
 	if err != nil {
-		return nil, RedactError(err, c.activeSecrets()...)
+		return nil, RedactError(err, secrets...)
 	}
 	if _, err := io.WriteString(part, spec.Content); err != nil {
-		return nil, RedactError(err, c.activeSecrets()...)
+		return nil, RedactError(err, secrets...)
 	}
 	if err := mw.Close(); err != nil {
-		return nil, RedactError(err, c.activeSecrets()...)
+		return nil, RedactError(err, secrets...)
 	}
 
 	u := *c.baseURL
@@ -628,7 +633,7 @@ func (c *Client) doMultipart(ctx context.Context, cgiPath string, version int, s
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), &bodyBuf)
 	if err != nil {
-		return nil, RedactError(err, c.activeSecrets()...)
+		return nil, RedactError(err, secrets...)
 	}
 	req.Header.Set("Content-Type", mw.FormDataContentType())
 	if synoToken != "" {
@@ -637,34 +642,34 @@ func (c *Client) doMultipart(ctx context.Context, cgiPath string, version int, s
 	if sid != "" {
 		req.Header.Set("Cookie", "id="+sid)
 	}
-	return c.executeEnvelopeRequest(req)
+	return c.executeEnvelopeRequest(req, secrets)
 }
 
-func (c *Client) doRaw(ctx context.Context, cgiPath string, form url.Values, synoToken string) (json.RawMessage, error) {
+func (c *Client) doRaw(ctx context.Context, cgiPath string, form url.Values, synoToken string, secrets []string) (json.RawMessage, error) {
 	u := *c.baseURL
 	u.Path = strings.TrimRight(c.baseURL.Path, "/") + "/webapi/" + cgiPath
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), strings.NewReader(form.Encode()))
 	if err != nil {
-		return nil, RedactError(err, c.activeSecrets()...)
+		return nil, RedactError(err, secrets...)
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	if synoToken != "" {
 		req.Header.Set("X-SYNO-TOKEN", synoToken)
 	}
-	return c.executeEnvelopeRequest(req)
+	return c.executeEnvelopeRequest(req, secrets)
 }
 
-func (c *Client) executeEnvelopeRequest(req *http.Request) (json.RawMessage, error) {
+func (c *Client) executeEnvelopeRequest(req *http.Request, secrets []string) (json.RawMessage, error) {
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return nil, RedactError(err, c.activeSecrets()...)
+		return nil, RedactError(err, secrets...)
 	}
 	defer resp.Body.Close()
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {
-		return nil, RedactError(err, c.activeSecrets()...)
+		return nil, RedactError(err, secrets...)
 	}
 	if len(body) > maxResponseBytes {
 		return nil, fmt.Errorf("upstream response exceeded %d bytes", maxResponseBytes)

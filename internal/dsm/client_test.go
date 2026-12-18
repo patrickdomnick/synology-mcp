@@ -1,6 +1,7 @@
 package dsm
 
 import (
+	"context"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/patrickdomnick/synology-mcp/internal/config"
 )
@@ -261,5 +263,69 @@ func TestAuthFailureLatchesToAvoidAutoBlock(t *testing.T) {
 	}
 	if m.loginCalls.Load() != 1 {
 		t.Errorf("expected login attempts to halt after 1st auth error, got %d", m.loginCalls.Load())
+	}
+}
+
+func TestEnsureSessionTransportErrorDoesNotDeadlock(t *testing.T) {
+	var loginCount atomic.Int32
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseForm(); err != nil {
+			t.Fatalf("ParseForm: %v", err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		api := r.PostForm.Get("api")
+		method := r.PostForm.Get("method")
+		switch api + ":" + method {
+		case "SYNO.API.Auth:login":
+			if loginCount.Add(1) == 1 {
+				// Hijack and drop connection to force a transport error inside ensureSession.
+				if hj, ok := w.(http.Hijacker); ok {
+					if conn, _, err := hj.Hijack(); err == nil {
+						_ = conn.Close()
+						return
+					}
+				}
+			}
+			writeDSMJSON(w, 0, map[string]any{
+				"sid":       "recovered-sid",
+				"synotoken": "recovered-tok",
+			})
+		case "SYNO.DSM.Info:getinfo":
+			writeDSMJSON(w, 0, map[string]any{"model": "DS920+"})
+		default:
+			writeDSMJSON(w, 103, nil)
+		}
+	}))
+	defer srv.Close()
+
+	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
+	u, _ := url.Parse(srv.URL)
+	c, err := NewClient(&config.Config{
+		Token:       config.Secret("mcp-token-secret-0123456789abcdef012345"),
+		UpstreamURL: u,
+		UpstreamSecrets: map[string]config.Secret{
+			"synology_username": "service-user",
+			"synology_password": "service-password-xyz",
+		},
+		UpstreamCA: caPEM,
+	}, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	if _, err := c.Call(ctx, "SYNO.DSM.Info", 2, "getinfo", nil); err == nil {
+		t.Fatal("expected error from aborted initial login")
+	} else if strings.Contains(err.Error(), "service-password-xyz") {
+		t.Fatalf("password leaked in error: %v", err)
+	}
+
+	res, err := c.Call(t.Context(), "SYNO.DSM.Info", 2, "getinfo", nil)
+	if err != nil {
+		t.Fatalf("expected second Call to recover without deadlocking, got: %v", err)
+	}
+	if res.Data.(map[string]any)["model"] != "DS920+" {
+		t.Errorf("unexpected data: %+v", res.Data)
 	}
 }
