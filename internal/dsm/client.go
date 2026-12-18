@@ -1,6 +1,7 @@
 package dsm
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -10,6 +11,7 @@ import (
 	"io"
 	"log/slog"
 	"math"
+	"mime/multipart"
 	"net/http"
 	"net/url"
 	"path"
@@ -314,33 +316,41 @@ func (c *Client) Call(ctx context.Context, api string, version int, method strin
 	return CallResult{API: api, Version: resolvedVersion, Method: method, Data: data}, nil
 }
 
-func (c *Client) prepareEndpoint(ep Endpoint, version int, params map[string]any) (int, string, url.Values, error) {
-	if err := validateParams(params); err != nil {
-		return 0, "", nil, err
-	}
-
+func (c *Client) resolveVersionAndPath(ep Endpoint, version int) (int, string, error) {
 	if version == 0 {
 		version = ep.DefaultVersion
 	}
 	if version < ep.MinVersion || version > ep.MaxVersion {
-		return 0, "", nil, fmt.Errorf("%w: version %d outside catalogued range %d..%d for %s", ErrInvalidParam, version, ep.MinVersion, ep.MaxVersion, ep.API)
+		return 0, "", fmt.Errorf("%w: version %d outside catalogued range %d..%d for %s", ErrInvalidParam, version, ep.MinVersion, ep.MaxVersion, ep.API)
 	}
 
 	cgiPath := cleanCGIPath(ep.Path, "entry.cgi")
 	if disc, ok := c.cachedDiscovery(ep.API); ok {
 		if version < disc.MinVersion || version > disc.MaxVersion {
-			return 0, "", nil, fmt.Errorf("%w: version %d outside NAS range %d..%d for %s", ErrInvalidParam, version, disc.MinVersion, disc.MaxVersion, ep.API)
+			return 0, "", fmt.Errorf("%w: version %d outside NAS range %d..%d for %s", ErrInvalidParam, version, disc.MinVersion, disc.MaxVersion, ep.API)
 		}
 		if disc.Path != "" {
 			cgiPath = cleanCGIPath(disc.Path, cgiPath)
 		}
 	}
+	return version, cgiPath, nil
+}
 
-	form, err := buildFormValues(ep, version, params)
+func (c *Client) prepareEndpoint(ep Endpoint, version int, params map[string]any) (int, string, url.Values, error) {
+	if err := validateParams(params); err != nil {
+		return 0, "", nil, err
+	}
+
+	resolvedVersion, cgiPath, err := c.resolveVersionAndPath(ep, version)
 	if err != nil {
 		return 0, "", nil, err
 	}
-	return version, cgiPath, form, nil
+
+	form, err := buildFormValues(ep, resolvedVersion, params)
+	if err != nil {
+		return 0, "", nil, err
+	}
+	return resolvedVersion, cgiPath, form, nil
 }
 
 func (c *Client) execAuthenticatedForm(ctx context.Context, cgiPath string, form url.Values) (any, error) {
@@ -561,6 +571,75 @@ func (c *Client) activeSecrets() []string {
 	return []string{c.password.Reveal(), sid, tok, c.mcpToken.Reveal()}
 }
 
+func (c *Client) execAuthenticatedMultipart(ctx context.Context, cgiPath string, version int, spec *uploadSpec) (any, error) {
+	var usedGen uint64
+	for attempt := 0; attempt < 2; attempt++ {
+		sid, token, gen, err := c.ensureSession(ctx, usedGen)
+		if err != nil {
+			return nil, err
+		}
+		usedGen = gen
+
+		rawData, err := c.doMultipart(ctx, cgiPath, version, spec, sid.Reveal(), token.Reveal())
+		if err != nil {
+			var apiErr *APIError
+			if attempt == 0 && errors.As(err, &apiErr) && isSessionExpiredCode(apiErr.Code) {
+				c.log.Info("dsm session expired, re-authenticating", "code", apiErr.Code)
+				continue
+			}
+			return nil, err
+		}
+		return c.decodeData(rawData)
+	}
+	return nil, errors.New("unexpected retry exhaustion")
+}
+
+func (c *Client) doMultipart(ctx context.Context, cgiPath string, version int, spec *uploadSpec, sid, synoToken string) (json.RawMessage, error) {
+	var bodyBuf bytes.Buffer
+	mw := multipart.NewWriter(&bodyBuf)
+	// DSM SYNO.FileStation.Upload requires all form fields before the file part.
+	fields := []struct{ k, v string }{
+		{"api", "SYNO.FileStation.Upload"},
+		{"version", strconv.Itoa(version)},
+		{"method", "upload"},
+		{"path", spec.Path},
+		{"create_parents", strconv.FormatBool(spec.CreateParents)},
+		{"overwrite", strconv.FormatBool(spec.Overwrite)},
+		{"_sid", sid},
+	}
+	for _, f := range fields {
+		if err := mw.WriteField(f.k, f.v); err != nil {
+			return nil, RedactError(err, c.activeSecrets()...)
+		}
+	}
+	part, err := mw.CreateFormFile("file", spec.Filename)
+	if err != nil {
+		return nil, RedactError(err, c.activeSecrets()...)
+	}
+	if _, err := io.WriteString(part, spec.Content); err != nil {
+		return nil, RedactError(err, c.activeSecrets()...)
+	}
+	if err := mw.Close(); err != nil {
+		return nil, RedactError(err, c.activeSecrets()...)
+	}
+
+	u := *c.baseURL
+	u.Path = strings.TrimRight(c.baseURL.Path, "/") + "/webapi/" + cgiPath
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), &bodyBuf)
+	if err != nil {
+		return nil, RedactError(err, c.activeSecrets()...)
+	}
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	if synoToken != "" {
+		req.Header.Set("X-SYNO-TOKEN", synoToken)
+	}
+	if sid != "" {
+		req.Header.Set("Cookie", "id="+sid)
+	}
+	return c.executeEnvelopeRequest(req)
+}
+
 func (c *Client) doRaw(ctx context.Context, cgiPath string, form url.Values, synoToken string) (json.RawMessage, error) {
 	u := *c.baseURL
 	u.Path = strings.TrimRight(c.baseURL.Path, "/") + "/webapi/" + cgiPath
@@ -573,7 +652,10 @@ func (c *Client) doRaw(ctx context.Context, cgiPath string, form url.Values, syn
 	if synoToken != "" {
 		req.Header.Set("X-SYNO-TOKEN", synoToken)
 	}
+	return c.executeEnvelopeRequest(req)
+}
 
+func (c *Client) executeEnvelopeRequest(req *http.Request) (json.RawMessage, error) {
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		return nil, RedactError(err, c.activeSecrets()...)

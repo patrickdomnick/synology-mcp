@@ -1,9 +1,13 @@
 package dsm
 
 import (
+	"encoding/json"
+	"encoding/pem"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"sync/atomic"
@@ -146,5 +150,154 @@ func TestPlanWriteExpirationAndValidation(t *testing.T) {
 	}
 	if !strings.Contains(ErrPlanExpired.Error(), "expired") {
 		t.Errorf("unexpected error text: %v", ErrPlanExpired)
+	}
+}
+
+func TestProjectGetAndUpdateJSONQuoting(t *testing.T) {
+	m := newMockDSM(t)
+	var updatedContent string
+	m.handler = func(api, method string, form url.Values, _ *http.Request) (int, any) {
+		if api == "SYNO.Docker.Project" && method == "get" {
+			if form.Get("id") != `"52e22a96-a2e7-43a5-a057-c381ac0e8d94"` {
+				t.Errorf("expected JSON-quoted id on get, got %q", form.Get("id"))
+			}
+			return 0, map[string]any{"id": "52e22a96-a2e7-43a5-a057-c381ac0e8d94", "content": "services: {}"}
+		}
+		if api == "SYNO.Docker.Project" && method == "update" {
+			if form.Get("id") != `"52e22a96-a2e7-43a5-a057-c381ac0e8d94"` {
+				t.Errorf("expected JSON-quoted id on update, got %q", form.Get("id"))
+			}
+			updatedContent = form.Get("content")
+			return 0, map[string]any{"id": "52e22a96-a2e7-43a5-a057-c381ac0e8d94"}
+		}
+		return 103, nil
+	}
+
+	c := newWriteTestClient(t, m, true)
+	getRes, err := c.Call(t.Context(), "SYNO.Docker.Project", 1, "get", map[string]any{
+		"id": "52e22a96-a2e7-43a5-a057-c381ac0e8d94",
+	})
+	if err != nil {
+		t.Fatalf("Project get failed: %v", err)
+	}
+	if getRes.Data.(map[string]any)["content"] != "services: {}" {
+		t.Errorf("unexpected project get data: %+v", getRes.Data)
+	}
+
+	wp, err := c.PlanWrite(t.Context(), "SYNO.Docker.Project", 1, "update", map[string]any{
+		"id":      "52e22a96-a2e7-43a5-a057-c381ac0e8d94",
+		"content": "services:\n  app:\n    image: example.com/app:1.1.0\n",
+	})
+	if err != nil {
+		t.Fatalf("PlanWrite update failed: %v", err)
+	}
+	if _, err := c.ApplyWrite(t.Context(), wp.PlanID); err != nil {
+		t.Fatalf("ApplyWrite update failed: %v", err)
+	}
+	if !strings.Contains(updatedContent, "example.com/app:1.1.0") {
+		t.Errorf("updated content not forwarded: %q", updatedContent)
+	}
+}
+
+func TestFileStationUploadPlanValidationAndMultipart(t *testing.T) {
+	var seenCookie, seenToken, seenFilename, seenContent string
+	var fieldsBeforeFile bool
+
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		ct := r.Header.Get("Content-Type")
+		if strings.HasPrefix(ct, "multipart/form-data") {
+			seenCookie = r.Header.Get("Cookie")
+			seenToken = r.Header.Get("X-SYNO-TOKEN")
+			mr, err := r.MultipartReader()
+			if err != nil {
+				t.Fatalf("MultipartReader: %v", err)
+			}
+			var order []string
+			for {
+				part, err := mr.NextPart()
+				if err == io.EOF {
+					break
+				}
+				if err != nil {
+					t.Fatalf("NextPart: %v", err)
+				}
+				order = append(order, part.FormName())
+				b, _ := io.ReadAll(part)
+				if part.FormName() == "file" {
+					seenFilename = part.FileName()
+					seenContent = string(b)
+				}
+			}
+			fieldsBeforeFile = len(order) == 8 && order[len(order)-1] == "file"
+			_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "data": map[string]any{"blSkip": false}})
+			return
+		}
+		if err := r.ParseForm(); err != nil {
+			t.Fatalf("ParseForm: %v", err)
+		}
+		if r.PostForm.Get("api") == "SYNO.API.Auth" && r.PostForm.Get("method") == "login" {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"success": true,
+				"data":    map[string]any{"sid": "upload-sid-secret", "synotoken": "upload-token-secret"},
+			})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"success": false, "error": map[string]any{"code": 103}})
+	}))
+	defer srv.Close()
+
+	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
+	u, _ := url.Parse(srv.URL)
+	c, err := NewClient(&config.Config{
+		Token:       config.Secret("mcp-token-secret-0123456789abcdef012345"),
+		AllowWrites: true,
+		UpstreamURL: u,
+		UpstreamSecrets: map[string]config.Secret{
+			"synology_username": "service-user",
+			"synology_password": "service-password-xyz",
+		},
+		UpstreamCA: caPEM,
+	}, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Reject bad paths/filenames/sizes locally
+	for name, p := range map[string]map[string]any{
+		"relative path": {"path": "docker/app", "filename": ".env", "content": "A=1"},
+		"dotdot path":   {"path": "/docker/../etc", "filename": ".env", "content": "A=1"},
+		"slash file":    {"path": "/docker/app", "filename": "sub/.env", "content": "A=1"},
+		"oversized":     {"path": "/docker/app", "filename": "big.txt", "content": strings.Repeat("a", maxUploadBytes+1)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := c.PlanWrite(t.Context(), "SYNO.FileStation.Upload", 2, "upload", p); !errors.Is(err, ErrInvalidParam) {
+				t.Errorf("%s: expected ErrInvalidParam, got %v", name, err)
+			}
+		})
+	}
+
+	// Sensitive .env target must redact content in WritePlan preview, yet upload exact bytes
+	envBody := "VERSION=1.1.0\nALLOW_WRITES=true\n"
+	wp, err := c.PlanWrite(t.Context(), "SYNO.FileStation.Upload", 2, "upload", map[string]any{
+		"path":     "/docker/unifi-mcp",
+		"filename": ".env",
+		"content":  envBody,
+	})
+	if err != nil {
+		t.Fatalf("PlanWrite upload failed: %v", err)
+	}
+	if wp.Params["content"] != redacted {
+		t.Errorf("expected .env preview content redacted, got %v", wp.Params["content"])
+	}
+
+	if _, err := c.ApplyWrite(t.Context(), wp.PlanID); err != nil {
+		t.Fatalf("ApplyWrite upload failed: %v", err)
+	}
+	if seenCookie != "id=upload-sid-secret" || seenToken != "upload-token-secret" {
+		t.Errorf("missing Cookie/X-SYNO-TOKEN on upload: cookie=%q token=%q", seenCookie, seenToken)
+	}
+	if !fieldsBeforeFile || seenFilename != ".env" || seenContent != envBody {
+		t.Errorf("unexpected multipart upload: fieldsBeforeFile=%v filename=%q content=%q", fieldsBeforeFile, seenFilename, seenContent)
 	}
 }

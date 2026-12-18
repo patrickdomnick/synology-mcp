@@ -7,6 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"path"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -14,6 +17,7 @@ import (
 const (
 	planTTL         = 5 * time.Minute
 	maxPendingPlans = 64
+	maxUploadBytes  = 256 * 1024
 )
 
 var (
@@ -50,10 +54,19 @@ type ApplyResult struct {
 	Data    any    `json:"data"`
 }
 
+type uploadSpec struct {
+	Path          string
+	Filename      string
+	Content       string
+	Overwrite     bool
+	CreateParents bool
+}
+
 type pendingPlan struct {
 	plan    WritePlan
 	cgiPath string
 	form    url.Values
+	upload  *uploadSpec
 }
 
 type planStore struct {
@@ -69,7 +82,7 @@ func newPlanStore() *planStore {
 	}
 }
 
-func (s *planStore) put(ep Endpoint, version int, cgiPath string, form url.Values, displayParams map[string]any) (WritePlan, error) {
+func (s *planStore) put(ep Endpoint, version int, cgiPath string, form url.Values, upload *uploadSpec, displayParams map[string]any) (WritePlan, error) {
 	idBytes := make([]byte, 16)
 	if _, err := rand.Read(idBytes); err != nil {
 		return WritePlan{}, fmt.Errorf("generating plan ID: %w", err)
@@ -103,6 +116,7 @@ func (s *planStore) put(ep Endpoint, version int, cgiPath string, form url.Value
 		plan:    wp,
 		cgiPath: cgiPath,
 		form:    cloneValues(form),
+		upload:  upload,
 	}
 	return wp, nil
 }
@@ -150,6 +164,21 @@ func (c *Client) PlanWrite(_ context.Context, api string, version int, method st
 		return WritePlan{}, fmt.Errorf("%w: %s %s is not in the write allowlist", ErrNotAllowed, api, method)
 	}
 
+	if ep.MultipartUpload {
+		resolvedVersion, cgiPath, err := c.resolveVersionAndPath(ep, version)
+		if err != nil {
+			return WritePlan{}, err
+		}
+		if err := validateParams(params); err != nil {
+			return WritePlan{}, err
+		}
+		spec, display, err := c.prepareUpload(params)
+		if err != nil {
+			return WritePlan{}, err
+		}
+		return c.plans.put(ep, resolvedVersion, cgiPath, nil, spec, display)
+	}
+
 	resolvedVersion, cgiPath, form, err := c.prepareEndpoint(ep, version, params)
 	if err != nil {
 		return WritePlan{}, err
@@ -160,7 +189,115 @@ func (c *Client) PlanWrite(_ context.Context, api string, version int, method st
 		display[k] = v
 	}
 	redactedDisplay, _ := RedactValue(display, c.activeSecrets()).(map[string]any)
-	return c.plans.put(ep, resolvedVersion, cgiPath, form, redactedDisplay)
+	return c.plans.put(ep, resolvedVersion, cgiPath, form, nil, redactedDisplay)
+}
+
+func (c *Client) prepareUpload(params map[string]any) (*uploadSpec, map[string]any, error) {
+	destPath, ok := params["path"].(string)
+	if !ok || strings.TrimSpace(destPath) == "" {
+		return nil, nil, fmt.Errorf("%w: missing required parameter %q", ErrInvalidParam, "path")
+	}
+	destPath = strings.TrimSpace(destPath)
+	if !strings.HasPrefix(destPath, "/") || strings.ContainsAny(destPath, "\\\x00") || hasDotDotSegment(destPath) {
+		return nil, nil, fmt.Errorf("%w: invalid upload path %q", ErrInvalidParam, destPath)
+	}
+
+	filename, ok := params["filename"].(string)
+	if !ok || strings.TrimSpace(filename) == "" {
+		return nil, nil, fmt.Errorf("%w: missing required parameter %q", ErrInvalidParam, "filename")
+	}
+	filename = strings.TrimSpace(filename)
+	if filename == "." || filename == ".." || strings.ContainsAny(filename, "/\\\x00") {
+		return nil, nil, fmt.Errorf("%w: invalid upload filename %q", ErrInvalidParam, filename)
+	}
+
+	content, ok := params["content"].(string)
+	if !ok {
+		return nil, nil, fmt.Errorf("%w: missing required string parameter %q", ErrInvalidParam, "content")
+	}
+	if len(content) > maxUploadBytes {
+		return nil, nil, fmt.Errorf("%w: upload content exceeds %d bytes", ErrInvalidParam, maxUploadBytes)
+	}
+
+	overwrite, err := optionalBoolParam(params, "overwrite", true)
+	if err != nil {
+		return nil, nil, err
+	}
+	createParents, err := optionalBoolParam(params, "create_parents", false)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	spec := &uploadSpec{
+		Path:          destPath,
+		Filename:      filename,
+		Content:       content,
+		Overwrite:     overwrite,
+		CreateParents: createParents,
+	}
+
+	preview := redacted
+	if !isSensitiveUploadTarget(destPath, filename) {
+		scrubbed, _ := RedactValue(content, c.activeSecrets()).(string)
+		if len(scrubbed) > 2048 {
+			scrubbed = scrubbed[:2048] + "...[truncated]"
+		}
+		preview = scrubbed
+	}
+
+	display := map[string]any{
+		"path":           destPath,
+		"filename":       filename,
+		"overwrite":      overwrite,
+		"create_parents": createParents,
+		"content_bytes":  len(content),
+		"content":        preview,
+	}
+	return spec, display, nil
+}
+
+func hasDotDotSegment(p string) bool {
+	for _, seg := range strings.Split(p, "/") {
+		if seg == ".." {
+			return true
+		}
+	}
+	return false
+}
+
+func isSensitiveUploadTarget(destPath, filename string) bool {
+	lowerPath := strings.ToLower(destPath)
+	if strings.HasPrefix(lowerPath, "/secrets") || strings.Contains(lowerPath, "/secrets/") {
+		return true
+	}
+	base := strings.ToLower(filename)
+	if base == ".env" || (strings.HasPrefix(base, ".env.") && base != ".env.example") {
+		return true
+	}
+	switch strings.ToLower(path.Ext(base)) {
+	case ".pem", ".key", ".p12", ".pfx", ".jks":
+		return true
+	}
+	return false
+}
+
+func optionalBoolParam(params map[string]any, key string, def bool) (bool, error) {
+	raw, exists := params[key]
+	if !exists || raw == nil {
+		return def, nil
+	}
+	switch v := raw.(type) {
+	case bool:
+		return v, nil
+	case string:
+		b, err := strconv.ParseBool(strings.TrimSpace(v))
+		if err != nil {
+			return false, fmt.Errorf("%w: parameter %q must be boolean", ErrInvalidParam, key)
+		}
+		return b, nil
+	default:
+		return false, fmt.Errorf("%w: parameter %q must be boolean", ErrInvalidParam, key)
+	}
 }
 
 // ApplyWrite executes a previously staged write plan exactly once.
@@ -184,7 +321,12 @@ func (c *Client) ApplyWrite(ctx context.Context, planID string) (ApplyResult, er
 		"method", item.plan.Method,
 	)
 
-	data, err := c.execAuthenticatedForm(ctx, item.cgiPath, item.form)
+	var data any
+	if item.upload != nil {
+		data, err = c.execAuthenticatedMultipart(ctx, item.cgiPath, item.plan.Version, item.upload)
+	} else {
+		data, err = c.execAuthenticatedForm(ctx, item.cgiPath, item.form)
+	}
 	if err != nil {
 		return ApplyResult{}, err
 	}

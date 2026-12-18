@@ -42,6 +42,7 @@ type Endpoint struct {
 	Unauthenticated bool            `json:"unauthenticated,omitempty"`
 	Write           bool            `json:"write,omitempty"`
 	Destructive     bool            `json:"destructive,omitempty"`
+	MultipartUpload bool            `json:"multipart_upload,omitempty"`
 	RiskNote        string          `json:"risk_note,omitempty"`
 }
 
@@ -405,6 +406,20 @@ var catalog = []Endpoint{
 		Category:       "docker",
 		Summary:        "List Container Manager Compose projects",
 	},
+	{
+		API:            "SYNO.Docker.Project",
+		Method:         "get",
+		MinVersion:     1,
+		MaxVersion:     1,
+		DefaultVersion: 1,
+		Path:           "entry.cgi",
+		Category:       "docker",
+		Summary:        "Get a Container Manager Compose project's compose.yaml and container status",
+		NeedsAdmin:     true,
+		Params: []Param{
+			{Name: "id", Type: "string", Required: true, JSONQuote: true, Description: "Project UUID from SYNO.Docker.Project list."},
+		},
+	},
 
 	// --- users ---
 	{
@@ -507,6 +522,17 @@ var catalog = []Endpoint{
 		Category:       "network",
 		Summary:        "List built-in and package network port assignments",
 	},
+	{
+		API:            "SYNO.Core.AppPortal.ReverseProxy",
+		Method:         "list",
+		MinVersion:     1,
+		MaxVersion:     1,
+		DefaultVersion: 1,
+		Path:           "entry.cgi",
+		Category:       "network",
+		Summary:        "List DSM Reverse Proxy rules",
+		NeedsAdmin:     true,
+	},
 
 	// --- security ---
 	{
@@ -539,6 +565,17 @@ var catalog = []Endpoint{
 		Path:           "entry.cgi",
 		Category:       "security",
 		Summary:        "List firewall profile names",
+	},
+	{
+		API:            "SYNO.Core.AppPortal.AccessControl",
+		Method:         "list",
+		MinVersion:     1,
+		MaxVersion:     1,
+		DefaultVersion: 1,
+		Path:           "entry.cgi",
+		Category:       "security",
+		Summary:        "List DSM Reverse Proxy Access Control profiles",
+		NeedsAdmin:     true,
 	},
 
 	// --- tasks ---
@@ -708,6 +745,40 @@ var catalog = []Endpoint{
 		RiskNote:       "Rebuilds and recreates containers defined by the project's compose.yaml.",
 		Params: []Param{
 			{Name: "id", Type: "string", Required: true, JSONQuote: true, Description: "Project UUID from SYNO.Docker.Project list."},
+		},
+	},
+	{
+		API:            "SYNO.Docker.Project",
+		Method:         "create",
+		MinVersion:     1,
+		MaxVersion:     1,
+		DefaultVersion: 1,
+		Path:           "entry.cgi",
+		Category:       "docker",
+		Summary:        "Create a new Container Manager Compose project",
+		NeedsAdmin:     true,
+		Write:          true,
+		Params: []Param{
+			{Name: "name", Type: "string", Required: true, Description: "Project name."},
+			{Name: "share_path", Type: "string", Required: true, Description: "Shared folder project path (e.g. \"/docker/my-app\")."},
+			{Name: "content", Type: "string", Required: true, Description: "Full compose.yaml contents."},
+		},
+	},
+	{
+		API:            "SYNO.Docker.Project",
+		Method:         "update",
+		MinVersion:     1,
+		MaxVersion:     1,
+		DefaultVersion: 1,
+		Path:           "entry.cgi",
+		Category:       "docker",
+		Summary:        "Update a Container Manager Compose project's compose.yaml",
+		NeedsAdmin:     true,
+		Write:          true,
+		RiskNote:       "Overwrites the project's compose.yaml; run SYNO.Docker.Project build or restart afterward to apply changes.",
+		Params: []Param{
+			{Name: "id", Type: "string", Required: true, JSONQuote: true, Description: "Project UUID from SYNO.Docker.Project list."},
+			{Name: "content", Type: "string", Required: true, Description: "Updated compose.yaml contents."},
 		},
 	},
 	{
@@ -931,6 +1002,27 @@ var catalog = []Endpoint{
 		Summary:        "Silence the NAS hardware buzzer beep",
 		NeedsAdmin:     true,
 		Write:          true,
+	},
+	{
+		API:             "SYNO.FileStation.Upload",
+		Method:          "upload",
+		MinVersion:      2,
+		MaxVersion:      2,
+		DefaultVersion:  2,
+		Path:            "entry.cgi",
+		Category:        "files",
+		Summary:         "Upload or overwrite a text/config file in a File Station shared folder",
+		Write:           true,
+		Destructive:     true,
+		MultipartUpload: true,
+		RiskNote:        "When overwrite=true (default), replaces any existing file at the destination path.",
+		Params: []Param{
+			{Name: "path", Type: "string", Required: true, Description: "Destination shared folder path starting with \"/\" (e.g. \"/docker/my-app\")."},
+			{Name: "filename", Type: "string", Required: true, Description: "Destination file name without directory separators (e.g. \".env\" or \"compose.yaml\")."},
+			{Name: "content", Type: "string", Required: true, Description: "UTF-8 file content to upload (max 256 KiB)."},
+			{Name: "overwrite", Type: "boolean", Default: "true", Description: "Overwrite destination file if it already exists (default true)."},
+			{Name: "create_parents", Type: "boolean", Default: "false", Description: "Create missing parent folders if true (default false)."},
+		},
 	},
 }
 
