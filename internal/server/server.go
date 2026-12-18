@@ -2,7 +2,6 @@
 package server
 
 import (
-	"context"
 	"crypto/sha256"
 	"crypto/subtle"
 	"io"
@@ -13,11 +12,12 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/patrickdomnick/synology-mcp/internal/config"
+	"github.com/patrickdomnick/synology-mcp/internal/dsm"
 )
 
 // Handler serves MCP on /mcp, behind the bearer token, and an open /healthz.
-func Handler(cfg *config.Config, version string, log *slog.Logger) http.Handler {
-	s := newMCPServer(cfg, version)
+func Handler(cfg *config.Config, client *dsm.Client, version string, log *slog.Logger) http.Handler {
+	s := newMCPServer(cfg, client, version)
 	mcpHandler := mcp.NewStreamableHTTPHandler(
 		func(*http.Request) *mcp.Server { return s },
 		&mcp.StreamableHTTPOptions{Stateless: true, Logger: log},
@@ -52,22 +52,11 @@ type statusOutput struct {
 	Mode               string   `json:"mode" jsonschema:"read-only: no tool can change anything"`
 	UpstreamConfigured bool     `json:"upstream_configured"`
 	Missing            []string `json:"missing" jsonschema:"settings or credential files still to be provided"`
+	CatalogEndpoints   int      `json:"catalog_endpoints" jsonschema:"number of read-only DSM endpoints in the catalogue"`
 }
 
-func newMCPServer(cfg *config.Config, version string) *mcp.Server {
+func newMCPServer(cfg *config.Config, client *dsm.Client, version string) *mcp.Server {
 	s := mcp.NewServer(&mcp.Implementation{Name: "synology-mcp", Version: version}, nil)
-	closedWorld := false
-	mcp.AddTool(s, &mcp.Tool{
-		Name:        "server_status",
-		Description: "Report this MCP server's version and whether its Synology connection is configured. Does not contact Synology.",
-		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closedWorld},
-	}, func(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, statusOutput, error) {
-		return nil, statusOutput{
-			Version:            version,
-			Mode:               "read-only",
-			UpstreamConfigured: len(cfg.Missing) == 0,
-			Missing:            append([]string{}, cfg.Missing...),
-		}, nil
-	})
+	registerTools(s, cfg, client, version)
 	return s
 }

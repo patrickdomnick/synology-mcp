@@ -1,13 +1,19 @@
 # Credentials and local settings
-/secrets/
+secrets/
 .env
+.env.*
+!.env.example
 *.pem
 *.key
+*.p12
+*.pfx
+*.jks
+*.crt
 CLAUDE.local.md
 .claude/settings.local.json
 
 # Anything captured from a real system
-/captures/
+captures/
 
 # Build output
 /bin/

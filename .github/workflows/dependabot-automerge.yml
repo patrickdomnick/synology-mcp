@@ -1,0 +1,50 @@
+name: Dependabot Automerge
+
+on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  merge:
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    outputs:
+      merged: ${{ steps.merge.outputs.merged }}
+    steps:
+      - name: Merge verified Dependabot PR
+        id: merge
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          pr_number=$(gh api "repos/${REPO}/pulls?state=open&per_page=100" \
+            --jq ".[] | select(.head.sha == \"${HEAD_SHA}\" and .user.login == \"dependabot[bot]\" and .head.repo.full_name == \"${REPO}\" and .base.ref == \"main\" and .draft == false) | .number" \
+            | head -n 1)
+          if [ -z "${pr_number}" ]; then
+            echo "No matching open Dependabot PR for ${HEAD_SHA}"
+            echo "merged=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          gh pr merge "${pr_number}" --repo "${REPO}" --squash --delete-branch
+          echo "merged=true" >> "$GITHUB_OUTPUT"
+
+  release:
+    needs: merge
+    if: needs.merge.outputs.merged == 'true'
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+      attestations: write
+    uses: ./.github/workflows/release.yml
+    secrets: inherit

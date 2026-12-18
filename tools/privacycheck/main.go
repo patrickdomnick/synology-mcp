@@ -6,13 +6,17 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"flag"
 	"fmt"
+	"io"
 	"net/netip"
 	"os"
 	"os/exec"
+	"path"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -100,43 +104,124 @@ func allowedEmail(email string) bool {
 	return false
 }
 
-func git(args ...string) ([]byte, error) {
-	cmd := exec.Command("git", args...)
+func gitOut(cmd *exec.Cmd) ([]byte, error) {
 	cmd.Stderr = os.Stderr
 	out, err := cmd.Output()
 	if err != nil {
-		return nil, fmt.Errorf("git %s: %w", args[0], err)
+		return nil, fmt.Errorf("git: %w", err)
 	}
 	return out, nil
 }
 
+// readIndexBlobs reads indexed file contents in one batch without passing paths as CLI args.
+func readIndexBlobs(paths []string) (map[string][]byte, error) {
+	if len(paths) == 0 {
+		return nil, nil
+	}
+	var stdin bytes.Buffer
+	for _, p := range paths {
+		stdin.WriteByte(':')
+		stdin.WriteString(p)
+		stdin.WriteByte('\n')
+	}
+	cmd := exec.Command("git", "cat-file", "--batch")
+	cmd.Stdin = &stdin
+	out, err := gitOut(cmd)
+	if err != nil {
+		return nil, err
+	}
+
+	r := bufio.NewReader(bytes.NewReader(out))
+	blobs := make(map[string][]byte, len(paths))
+	for _, p := range paths {
+		header, err := r.ReadString('\n')
+		if err != nil {
+			return nil, fmt.Errorf("reading cat-file header for %s: %w", p, err)
+		}
+		fields := strings.Fields(strings.TrimSpace(header))
+		if len(fields) < 3 || fields[1] == "missing" {
+			return nil, fmt.Errorf("missing git index object for %s", p)
+		}
+		size, err := strconv.Atoi(fields[len(fields)-1])
+		if err != nil || size < 0 {
+			return nil, fmt.Errorf("invalid git object size for %s", p)
+		}
+		buf := make([]byte, size)
+		if _, err := io.ReadFull(r, buf); err != nil {
+			return nil, fmt.Errorf("reading git object for %s: %w", p, err)
+		}
+		// Consume trailing LF written after each blob by cat-file --batch.
+		if _, err := r.ReadByte(); err != nil {
+			return nil, fmt.Errorf("reading cat-file delimiter for %s: %w", p, err)
+		}
+		blobs[p] = buf
+	}
+	return blobs, nil
+}
+
+// isForbiddenPath rejects secret, environment, capture, and private key files even if force-added.
+func isForbiddenPath(p string) bool {
+	p = strings.TrimPrefix(strings.ReplaceAll(strings.TrimSpace(p), "\\", "/"), "./")
+	if p == "" {
+		return false
+	}
+	base := strings.ToLower(path.Base(p))
+	if base == ".env" || (strings.HasPrefix(base, ".env.") && base != ".env.example") {
+		return true
+	}
+	lower := strings.ToLower(p)
+	if strings.HasPrefix(lower, "secrets/") || strings.Contains(lower, "/secrets/") {
+		return true
+	}
+	if strings.HasPrefix(lower, "captures/") || strings.Contains(lower, "/captures/") {
+		return true
+	}
+	switch strings.ToLower(path.Ext(base)) {
+	case ".pem", ".key", ".p12", ".pfx", ".jks":
+		return true
+	}
+	return false
+}
+
 // scanIndex checks file contents as git will commit them, not the working copy.
 func scanIndex(stagedOnly bool) (int, error) {
-	args := []string{"ls-files", "-z"}
+	var cmd *exec.Cmd
 	if stagedOnly {
-		args = []string{"diff", "--cached", "--name-only", "--diff-filter=ACMR", "-z"}
+		cmd = exec.Command("git", "diff", "--cached", "--name-only", "--diff-filter=ACMR", "-z")
+	} else {
+		cmd = exec.Command("git", "ls-files", "-z")
 	}
-	list, err := git(args...)
+	list, err := gitOut(cmd)
 	if err != nil {
 		return 0, err
 	}
 	found := 0
-	for _, path := range strings.Split(strings.TrimRight(string(list), "\x00"), "\x00") {
-		if path == "" || path == "go.sum" {
+	var pathsToRead []string
+	for _, p := range strings.Split(strings.TrimRight(string(list), "\x00"), "\x00") {
+		if p == "" || p == "go.sum" {
 			continue
 		}
-		content, err := git("show", ":"+path)
-		if err != nil {
-			return 0, err
+		if isForbiddenPath(p) {
+			fmt.Printf("%s: forbidden secret/capture/key file\n", p)
+			found++
+			continue
 		}
+		pathsToRead = append(pathsToRead, p)
+	}
+	blobs, err := readIndexBlobs(pathsToRead)
+	if err != nil {
+		return 0, err
+	}
+	for _, p := range pathsToRead {
+		content := blobs[p]
 		if bytes.IndexByte(content, 0) >= 0 {
-			fmt.Printf("%s: binary file, check it by hand\n", path)
+			fmt.Printf("%s: binary file, check it by hand\n", p)
 			found++
 			continue
 		}
 		for i, line := range strings.Split(string(content), "\n") {
 			for _, kind := range check(line) {
-				fmt.Printf("%s:%d: %s\n", path, i+1, kind)
+				fmt.Printf("%s:%d: %s\n", p, i+1, kind)
 				found++
 			}
 		}
@@ -147,7 +232,7 @@ func scanIndex(stagedOnly bool) (int, error) {
 // scanHistory checks every commit's author, message and added lines.
 func scanHistory() (int, error) {
 	const marker = "\x01"
-	out, err := git("log", "--all", "-p", "--no-color", "--format="+marker+"%h%n%an <%ae>%n%cn <%ce>%n%B", "--", ".", ":(exclude)go.sum")
+	out, err := gitOut(exec.Command("git", "log", "--all", "-p", "--no-color", "--format=\x01%h%n%an <%ae>%n%cn <%ce>%n%B", "--", ".", ":(exclude)go.sum"))
 	if err != nil {
 		return 0, err
 	}
@@ -159,6 +244,13 @@ func scanHistory() (int, error) {
 		}
 		if strings.HasPrefix(line, "diff --git ") {
 			inDiff = true
+		}
+		if inDiff && strings.HasPrefix(line, "+++ b/") {
+			if p := strings.TrimPrefix(line, "+++ b/"); isForbiddenPath(p) {
+				fmt.Printf("commit %s: forbidden file %s\n", commit, p)
+				found++
+			}
+			continue
 		}
 		if inDiff && !strings.HasPrefix(line, "+") {
 			continue

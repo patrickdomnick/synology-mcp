@@ -1,5 +1,13 @@
 #!/bin/sh
 # Enable once per clone: git config core.hooksPath .githooks
 set -e
+email=$(git config user.email || true)
+case "$email" in
+    *@users.noreply.github.com) ;;
+    *)
+        echo "pre-commit: git user.email must be a @users.noreply.github.com address (set with git config --local user.email ...)." >&2
+        exit 1
+        ;;
+esac
 go run ./tools/privacycheck -staged
 go run github.com/zricethezav/gitleaks/v8@v8.30.1 git --pre-commit --staged --redact --no-banner --log-level warn

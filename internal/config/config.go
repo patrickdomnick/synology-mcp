@@ -96,9 +96,18 @@ func Load(getenv func(string) string) (*Config, error) {
 	return cfg, nil
 }
 
-// readSecret returns "" if the file does not exist.
+// readSecret returns "" if the directory or file does not exist.
 func readSecret(dir, name string) (Secret, error) {
-	b, err := os.ReadFile(filepath.Join(dir, name))
+	root, err := os.OpenRoot(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("opening secrets directory: %w", err)
+	}
+	defer root.Close()
+
+	b, err := root.ReadFile(name)
 	if errors.Is(err, fs.ErrNotExist) {
 		return "", nil
 	}

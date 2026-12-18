@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/patrickdomnick/synology-mcp/internal/config"
+	"github.com/patrickdomnick/synology-mcp/internal/dsm"
 	"github.com/patrickdomnick/synology-mcp/internal/server"
 )
 
@@ -42,13 +43,19 @@ func serve() error {
 	if err != nil {
 		return err
 	}
+	var client *dsm.Client
 	if len(cfg.Missing) > 0 {
 		log.Warn("upstream not configured", "missing", cfg.Missing)
+	} else {
+		client, err = dsm.NewClient(cfg, log)
+		if err != nil {
+			return err
+		}
 	}
 
 	srv := &http.Server{
 		Addr:              cfg.ListenAddr,
-		Handler:           server.Handler(cfg, version, log),
+		Handler:           server.Handler(cfg, client, version, log),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       2 * time.Minute,
 	}
@@ -58,13 +65,28 @@ func serve() error {
 
 	select {
 	case err := <-errc:
+		if client != nil {
+			closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if cerr := client.Close(closeCtx); cerr != nil {
+				log.Warn("dsm logout failed", "error", cerr)
+			}
+		}
 		return err
 	case <-ctx.Done():
 	}
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := srv.Shutdown(shutdownCtx); err != nil && !errors.Is(err, context.DeadlineExceeded) {
+		if client != nil {
+			_ = client.Close(shutdownCtx)
+		}
 		return err
+	}
+	if client != nil {
+		if err := client.Close(shutdownCtx); err != nil {
+			log.Warn("dsm logout failed", "error", err)
+		}
 	}
 	return nil
 }

@@ -36,3 +36,31 @@ func TestCheckAllows(t *testing.T) {
 		}
 	}
 }
+
+func TestForbiddenPaths(t *testing.T) {
+	for _, p := range []string{
+		".env",
+		".env.local",
+		"sub/.env.prod",
+		"secrets/mcp_token",
+		"nested/secrets/key",
+		"captures/raw.json",
+		"tls.key",
+		"cert.pem",
+		"store.p12",
+	} {
+		if !isForbiddenPath(p) {
+			t.Errorf("isForbiddenPath(%q) = false, want true", p)
+		}
+	}
+
+	for _, p := range []string{
+		".env.example",
+		"internal/config/config.go",
+		"docs/deploy.md",
+	} {
+		if isForbiddenPath(p) {
+			t.Errorf("isForbiddenPath(%q) = true, want false", p)
+		}
+	}
+}

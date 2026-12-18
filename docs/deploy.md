@@ -1,10 +1,10 @@
 # Run on a Synology NAS
 
-Needs Container Manager and an x86-64 NAS.
+Needs Container Manager and an `amd64` (x86-64) or `arm64` NAS.
 
 > These steps have not been run on a real NAS yet. Correct this page during the first deployment.
 
-1. **Publish an image.** Push a tag such as `v0.1.0`; the Release workflow builds `ghcr.io/patrickdomnick/synology-mcp:0.1.0`.
+1. **Publish an image.** Pushing to `main` (or pushing a `vX.Y.Z` tag) automatically runs CI, bumps the SemVer version starting at `1.0.0`, creates a GitHub release, and builds `ghcr.io/patrickdomnick/synology-mcp:<version>` (`linux/amd64` and `linux/arm64`).
 2. **Let the NAS download it.** While the package is private, the NAS must sign in to `ghcr.io` with a GitHub token that can only read packages. Enter it on the NAS yourself.
 3. **Create the project folder** on the NAS, for example `docker/synology-mcp`, with `compose.yaml` and a `.env` based on `.env.example`. Set `VERSION` to the exact version.
 4. **Add the credentials.** Copy your local `secrets` folder into the project folder. Make it readable only by the user whose IDs are in `PUID` and `PGID`. Avoid shared folders that other people can open.
