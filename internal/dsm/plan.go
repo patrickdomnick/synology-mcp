@@ -163,6 +163,9 @@ func (c *Client) PlanWrite(_ context.Context, api string, version int, method st
 		}
 		return WritePlan{}, fmt.Errorf("%w: %s %s is not in the write allowlist", ErrNotAllowed, api, method)
 	}
+	if containsRedactionMarker(params) {
+		return WritePlan{}, fmt.Errorf("%w: a parameter contains %q; responses hide secrets this way, so writing it back would replace real values. Send the full values instead", ErrInvalidParam, redacted)
+	}
 
 	if ep.MultipartUpload {
 		resolvedVersion, cgiPath, err := c.resolveVersionAndPath(ep, version)
@@ -338,4 +341,27 @@ func (c *Client) ApplyWrite(ctx context.Context, planID string) (ApplyResult, er
 		Method:  item.plan.Method,
 		Data:    data,
 	}, nil
+}
+
+// containsRedactionMarker reports whether any string in params carries the
+// redaction marker, as happens when a caller edits a redacted response (such
+// as a compose.yaml from SYNO.Docker.Project get) and sends it back.
+func containsRedactionMarker(v any) bool {
+	switch x := v.(type) {
+	case string:
+		return strings.Contains(x, redacted)
+	case map[string]any:
+		for _, val := range x {
+			if containsRedactionMarker(val) {
+				return true
+			}
+		}
+	case []any:
+		for _, val := range x {
+			if containsRedactionMarker(val) {
+				return true
+			}
+		}
+	}
+	return false
 }
