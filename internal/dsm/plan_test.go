@@ -378,3 +378,72 @@ func TestActiveBackupPlanWrite(t *testing.T) {
 		t.Errorf("seen task_name = %q, want JSON-quoted %q", seenTaskSetName, `"Laptop Daily"`)
 	}
 }
+
+func TestProjectEnvRedactedInGetAndApplyWrite(t *testing.T) {
+	const projectID = "52e22a96-a2e7-43a5-a057-c381ac0e8d94"
+	compose := "services:\n  agent:\n    image: example.com/agent:1.0.0\n    environment:\n      - GH_TOKEN=fake-gh-token-value\n"
+	project := func() map[string]any {
+		return map[string]any{
+			"id":      projectID,
+			"content": compose,
+			"containers": []any{map[string]any{
+				"Config": map[string]any{"Env": []any{"GH_TOKEN=fake-gh-token-value", "DISCORD_WEBHOOK_ALERTS=https://discord.example.com/api/webhooks/1/fake-hook"}},
+			}},
+		}
+	}
+	m := newMockDSM(t)
+	var updatedContent string
+	m.handler = func(api, method string, form url.Values, _ *http.Request) (int, any) {
+		switch {
+		case api == "SYNO.Docker.Project" && method == "get":
+			return 0, project()
+		case api == "SYNO.Docker.Project" && method == "update":
+			updatedContent = form.Get("content")
+			return 0, project()
+		}
+		return 103, nil
+	}
+	c := newWriteTestClient(t, m, true)
+
+	assertNoSecrets := func(label string, v any) {
+		t.Helper()
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, leak := range []string{"fake-gh-token-value", "fake-hook"} {
+			if strings.Contains(string(b), leak) {
+				t.Errorf("%s leaks %q: %s", label, leak, b)
+			}
+		}
+		if !strings.Contains(string(b), "GH_TOKEN=[redacted]") {
+			t.Errorf("%s lost the variable name: %s", label, b)
+		}
+	}
+
+	getRes, err := c.Call(t.Context(), "SYNO.Docker.Project", 1, "get", map[string]any{"id": projectID})
+	if err != nil {
+		t.Fatalf("Project get failed: %v", err)
+	}
+	assertNoSecrets("project get", getRes.Data)
+
+	wp, err := c.PlanWrite(t.Context(), "SYNO.Docker.Project", 1, "update", map[string]any{"id": projectID, "content": compose})
+	if err != nil {
+		t.Fatalf("PlanWrite update failed: %v", err)
+	}
+	assertNoSecrets("plan_write display", wp)
+	res, err := c.ApplyWrite(t.Context(), wp.PlanID)
+	if err != nil {
+		t.Fatalf("ApplyWrite update failed: %v", err)
+	}
+	assertNoSecrets("apply_write result", res)
+	if updatedContent != compose {
+		t.Errorf("real compose must reach DSM unchanged, got %q", updatedContent)
+	}
+
+	// Sending a redacted compose back would overwrite real values.
+	redactedCompose := getRes.Data.(map[string]any)["content"].(string)
+	if _, err := c.PlanWrite(t.Context(), "SYNO.Docker.Project", 1, "update", map[string]any{"id": projectID, "content": redactedCompose}); !errors.Is(err, ErrInvalidParam) {
+		t.Errorf("PlanWrite with redacted content: err = %v, want ErrInvalidParam", err)
+	}
+}

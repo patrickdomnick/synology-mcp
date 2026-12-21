@@ -60,5 +60,6 @@ To run it on a NAS, see [docs/deploy.md](docs/deploy.md).
 
 - Every MCP request needs the token. Only `/healthz` is open, and it reveals nothing.
 - Read-only by default; writes require `ALLOW_WRITES=true`, an exact write allowlist entry, and two-step `plan_write` → `apply_write` approval.
+- Responses hide credentials, including in `apply_write` results and `plan_write` previews: credential fields, the server's own secrets, every value of container environment variables (`Config.Env` and compose `environment:` blocks keep only the names; `${VAR}` references stay), passwords in URLs, webhook tokens, token query parameters and `NAME_TOKEN=value` style assignments. Hidden values read `[redacted]`. `plan_write` refuses parameters that contain `[redacted]`, so a redacted `compose.yaml` cannot be written back over the real one.
 - Do not expose it to the internet.
 - `tools/privacycheck` and gitleaks run before each commit and in CI, to keep credentials and details of real networks out of the repository.
