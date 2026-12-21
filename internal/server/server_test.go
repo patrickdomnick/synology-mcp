@@ -67,7 +67,7 @@ func testServerWithMockDSM(t *testing.T, allowWrites bool) (*httptest.Server, *d
 			}
 		case "SYNO.Core.System.Utilization:get":
 			data = map[string]any{
-				"cpu":    map[string]any{"1min_load": 12.0, "user_load": 5.0, "system_load": 2.0},
+				"cpu":    map[string]any{"1min_load": 129.0, "5min_load": 147, "15min_load": "133", "user_load": 5.0, "system_load": 2.0},
 				"memory": map[string]any{"memory_size": 4096, "real_usage": 45.0},
 			}
 		case "SYNO.Core.System.SystemHealth:get":
@@ -304,6 +304,10 @@ func TestAllMCPToolsWithMockDSM(t *testing.T) {
 	decodeStructured(t, ovRes, &ovOut)
 	if ovOut.Model != "DS920+" || ovOut.CPU == nil || ovOut.CPU.Cores != 4 || ovOut.Memory == nil || ovOut.Memory.UsedPercent != 45 {
 		t.Errorf("unexpected nas_overview: %+v", ovOut)
+	}
+	// DSM scales load averages by 100; the tool must report real units.
+	if c := ovOut.CPU; c != nil && (c.Load1m != 1.29 || c.Load5m != 1.47 || c.Load15m != 1.33 || c.LoadPerCore1m != 0.32) {
+		t.Errorf("load averages not in real units: %+v", *c)
 	}
 
 	// 6. storage_summary

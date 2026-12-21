@@ -13,7 +13,7 @@ General tools:
 - `call_endpoint` — Call an allowlisted read-only DSM endpoint with optional paging and response size limits (`max_bytes`).
 
 Shortcuts:
-- `nas_overview` — Hardware, DSM version, uptime, temperature, CPU/memory utilization, and health status.
+- `nas_overview` — Hardware, DSM version, uptime, temperature, CPU/memory utilization, and health status. Load averages (`load_1m`, `load_5m`, `load_15m`) are real Linux load averages: DSM reports them ×100, and the tool divides by 100. `cores` is the physical core count DSM reports (SMT CPUs run twice as many threads), and `load_per_core_1m` is `load_1m / cores`.
 - `storage_summary` — Storage pools, volumes, capacity usage, and disk SMART/temperature status.
 - `list_packages` — Installed DSM packages, filterable by status or query.
 - `list_containers` — Container Manager (Docker) containers and Compose projects.

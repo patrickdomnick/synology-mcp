@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -93,7 +94,7 @@ func registerTools(s *mcp.Server, cfg *config.Config, client *dsm.Client, versio
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "nas_overview",
-		Description: "Get a concise overview of the NAS hardware, DSM version, uptime, temperature, CPU/memory utilization, and health status.",
+		Description: "Get a concise overview of the NAS hardware, DSM version, uptime, temperature, CPU/memory utilization, and health status. CPU load averages are real Linux load averages (DSM's ×100 scaling is removed); compare them with cores or use load_per_core_1m.",
 		Annotations: readOnlyNAS,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, nasOverviewOutput, error) {
 		return handleNASOverview(ctx, client, cfg)
@@ -492,13 +493,14 @@ func handleApplyWrite(ctx context.Context, client *dsm.Client, cfg *config.Confi
 // --- nas_overview ---
 
 type cpuSummary struct {
-	Cores        int     `json:"cores,omitempty"`
-	Load1m       float64 `json:"load_1m,omitempty"`
-	Load5m       float64 `json:"load_5m,omitempty"`
-	Load15m      float64 `json:"load_15m,omitempty"`
-	UserPercent  float64 `json:"user_percent,omitempty"`
-	SysPercent   float64 `json:"system_percent,omitempty"`
-	OtherPercent float64 `json:"other_percent,omitempty"`
+	Cores         int     `json:"cores,omitempty" jsonschema:"Physical CPU cores as DSM reports them; SMT CPUs may run twice as many threads"`
+	Load1m        float64 `json:"load_1m,omitempty" jsonschema:"1-minute Linux load average in real units (DSM's value divided by 100), comparable to the core count"`
+	Load5m        float64 `json:"load_5m,omitempty" jsonschema:"5-minute Linux load average in real units (DSM's value divided by 100)"`
+	Load15m       float64 `json:"load_15m,omitempty" jsonschema:"15-minute Linux load average in real units (DSM's value divided by 100)"`
+	LoadPerCore1m float64 `json:"load_per_core_1m,omitempty" jsonschema:"load_1m divided by cores; around 1.0 or more means the CPU is saturated"`
+	UserPercent   float64 `json:"user_percent,omitempty"`
+	SysPercent    float64 `json:"system_percent,omitempty"`
+	OtherPercent  float64 `json:"other_percent,omitempty"`
 }
 
 type memorySummary struct {
@@ -572,9 +574,13 @@ func handleNASOverview(ctx context.Context, client *dsm.Client, cfg *config.Conf
 				if out.CPU == nil {
 					out.CPU = &cpuSummary{}
 				}
-				out.CPU.Load1m = floatVal(cpuMap, "1min_load")
-				out.CPU.Load5m = floatVal(cpuMap, "5min_load")
-				out.CPU.Load15m = floatVal(cpuMap, "15min_load")
+				// DSM reports load averages multiplied by 100 (1.27 arrives as 127).
+				out.CPU.Load1m = dsmLoad(cpuMap, "1min_load")
+				out.CPU.Load5m = dsmLoad(cpuMap, "5min_load")
+				out.CPU.Load15m = dsmLoad(cpuMap, "15min_load")
+				if out.CPU.Cores > 0 {
+					out.CPU.LoadPerCore1m = round2(out.CPU.Load1m / float64(out.CPU.Cores))
+				}
 				out.CPU.UserPercent = floatVal(cpuMap, "user_load")
 				out.CPU.SysPercent = floatVal(cpuMap, "system_load")
 				out.CPU.OtherPercent = floatVal(cpuMap, "other_load")
@@ -1015,6 +1021,16 @@ func boolVal(m map[string]any, key string) bool {
 	default:
 		return false
 	}
+}
+
+// dsmLoad converts a load average from SYNO.Core.System.Utilization, which
+// DSM scales by 100, into the real Linux load average.
+func dsmLoad(m map[string]any, key string) float64 {
+	return round2(floatVal(m, key) / 100)
+}
+
+func round2(v float64) float64 {
+	return math.Round(v*100) / 100
 }
 
 func floatVal(m map[string]any, key string) float64 {
