@@ -55,11 +55,32 @@ To run it on a NAS, see [docs/deploy.md](docs/deploy.md).
 | `synology_username` | secrets folder | DSM account made just for this server. |
 | `synology_password` | secrets folder | Password of that account. |
 | `upstream_ca.pem` | secrets folder | Optional. Certificate to trust if DSM uses a self-signed one. |
+| `webhook_<name>` | secrets folder | Optional. An `https` webhook URL for DSM notifications, see below. |
+
+## Notification webhooks
+
+With writes enabled, the server can manage the webhooks under Control Panel > Notification > Webhooks, for example to post alerts to a Discord channel. A webhook URL works like a password, so the MCP client never sends or sees it:
+
+1. Save the URL in a file named `webhook_<name>` in the secrets folder ([how](docs/deploy.md#add-a-webhook-url)). No restart is needed.
+2. Call `SYNO.Core.Notification.Advance.FilterSettings.Template` `list` to get the `template_id` of the rule (All, Warning or Critical).
+3. Plan and apply `SYNO.Core.Notification.Push.Webhook.Provider` `create`, naming the file instead of the URL:
+
+```json
+{
+  "provider": "Discord",
+  "template_id": 2,
+  "url": "secret:webhook_discord",
+  "req_param": "{\"content\": \"@@TEXT@@\"}"
+}
+```
+
+`list`, `set`, `delete` and `send_test` work on the same API. A reference can only name a `webhook_*` file, is only accepted as the URL of a webhook, and is resolved when the plan is applied. Only custom webhooks that use POST can be created. Synology does not document this API; the parameters follow DSM 7.4's own web interface.
 
 ## Security
 
 - Every MCP request needs the token. Only `/healthz` is open, and it reveals nothing.
 - Read-only by default; writes require `ALLOW_WRITES=true`, an exact write allowlist entry, and two-step `plan_write` → `apply_write` approval.
 - Responses hide credentials, including in `apply_write` results and `plan_write` previews: credential fields, the server's own secrets, every value of container environment variables (`Config.Env` and compose `environment:` blocks keep only the names; `${VAR}` references stay), passwords in URLs, webhook tokens, token query parameters and `NAME_TOKEN=value` style assignments. Hidden values read `[redacted]`. `plan_write` refuses parameters that contain `[redacted]`, so a redacted `compose.yaml` cannot be written back over the real one.
+- Notification webhooks show only fields known to be harmless. URLs, header values and body text are hidden.
 - Do not expose it to the internet.
 - `tools/privacycheck` and gitleaks run before each commit and in CI, to keep credentials and details of real networks out of the repository.

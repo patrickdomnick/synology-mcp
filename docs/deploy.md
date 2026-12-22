@@ -16,3 +16,14 @@ Do not forward a port to this service on your router.
 **Update:** change `VERSION` and recreate the project. **Roll back:** set the old version again.
 
 **Replace the MCP token:** delete `secrets/mcp_token`, run the setup script, copy the new file to the NAS, restart the container and update the clients.
+
+## Add a webhook URL
+
+For [notification webhooks](../README.md#notification-webhooks), save the URL as a file in the project's `secrets` folder. The name must be `webhook_` followed by lowercase letters, digits, `_` or `-`, without a file extension. In PowerShell, this asks for the URL without showing it:
+
+```powershell
+$url = [Net.NetworkCredential]::new('', (Read-Host 'Webhook URL' -AsSecureString)).Password
+[IO.File]::WriteAllText('\\<your NAS>\docker\synology-mcp\secrets\webhook_discord', $url)
+```
+
+The user in `PUID` must be able to read the file. It is read each time a plan is applied, so no restart is needed. DSM stores its own copy: after replacing the file, apply `set` to the webhook too.

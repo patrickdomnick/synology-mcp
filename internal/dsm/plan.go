@@ -67,6 +67,8 @@ type pendingPlan struct {
 	cgiPath string
 	form    url.Values
 	upload  *uploadSpec
+	// webhookRef names the secret URL to add to form when applying.
+	webhookRef string
 }
 
 type planStore struct {
@@ -82,7 +84,7 @@ func newPlanStore() *planStore {
 	}
 }
 
-func (s *planStore) put(ep Endpoint, version int, cgiPath string, form url.Values, upload *uploadSpec, displayParams map[string]any) (WritePlan, error) {
+func (s *planStore) put(ep Endpoint, version int, cgiPath string, form url.Values, upload *uploadSpec, webhookRef string, displayParams map[string]any) (WritePlan, error) {
 	idBytes := make([]byte, 16)
 	if _, err := rand.Read(idBytes); err != nil {
 		return WritePlan{}, fmt.Errorf("generating plan ID: %w", err)
@@ -113,10 +115,11 @@ func (s *planStore) put(ep Endpoint, version int, cgiPath string, form url.Value
 		ExpiresAt:   now.Add(planTTL),
 	}
 	s.plans[id] = pendingPlan{
-		plan:    wp,
-		cgiPath: cgiPath,
-		form:    cloneValues(form),
-		upload:  upload,
+		plan:       wp,
+		cgiPath:    cgiPath,
+		form:       cloneValues(form),
+		upload:     upload,
+		webhookRef: webhookRef,
 	}
 	return wp, nil
 }
@@ -179,7 +182,16 @@ func (c *Client) PlanWrite(_ context.Context, api string, version int, method st
 		if err != nil {
 			return WritePlan{}, err
 		}
-		return c.plans.put(ep, resolvedVersion, cgiPath, nil, spec, display)
+		return c.plans.put(ep, resolvedVersion, cgiPath, nil, spec, "", display)
+	}
+
+	if ep.WebhookConfig {
+		resolvedVersion, cgiPath, form, ref, display, err := c.prepareWebhook(ep, version, params)
+		if err != nil {
+			return WritePlan{}, err
+		}
+		redactedDisplay, _ := RedactValue(display, c.activeSecrets()).(map[string]any)
+		return c.plans.put(ep, resolvedVersion, cgiPath, form, nil, ref, redactedDisplay)
 	}
 
 	resolvedVersion, cgiPath, form, err := c.prepareEndpoint(ep, version, params)
@@ -192,7 +204,7 @@ func (c *Client) PlanWrite(_ context.Context, api string, version int, method st
 		display[k] = v
 	}
 	redactedDisplay, _ := RedactValue(display, c.activeSecrets()).(map[string]any)
-	return c.plans.put(ep, resolvedVersion, cgiPath, form, nil, redactedDisplay)
+	return c.plans.put(ep, resolvedVersion, cgiPath, form, nil, "", redactedDisplay)
 }
 
 func (c *Client) prepareUpload(params map[string]any) (*uploadSpec, map[string]any, error) {
@@ -317,6 +329,12 @@ func (c *Client) ApplyWrite(ctx context.Context, planID string) (ApplyResult, er
 		return ApplyResult{}, err
 	}
 
+	if item.webhookRef != "" {
+		if err := c.resolveWebhookURL(item.form, item.webhookRef); err != nil {
+			return ApplyResult{}, fmt.Errorf("nothing was sent to DSM: %w", err)
+		}
+	}
+
 	c.log.Info("applying approved write plan",
 		"plan_id", item.plan.PlanID,
 		"api", item.plan.API,
@@ -332,6 +350,10 @@ func (c *Client) ApplyWrite(ctx context.Context, planID string) (ApplyResult, er
 	}
 	if err != nil {
 		return ApplyResult{}, err
+	}
+
+	if isNotificationAPI(item.plan.API) {
+		data = redactNotification(data)
 	}
 
 	return ApplyResult{

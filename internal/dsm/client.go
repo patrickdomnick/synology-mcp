@@ -141,6 +141,7 @@ type Client struct {
 	httpClient  *http.Client
 	log         *slog.Logger
 	plans       *planStore
+	webhookURL  func(ref string) (config.Secret, error)
 
 	authMu      sync.Mutex
 	sid         config.Secret
@@ -211,6 +212,7 @@ func NewClient(cfg *config.Config, log *slog.Logger) (*Client, error) {
 		httpClient:  httpClient,
 		log:         log,
 		plans:       newPlanStore(),
+		webhookURL:  cfg.WebhookURL,
 	}, nil
 }
 
@@ -312,6 +314,9 @@ func (c *Client) Call(ctx context.Context, api string, version int, method strin
 	data, err := c.execAuthenticatedForm(ctx, cgiPath, form)
 	if err != nil {
 		return CallResult{}, err
+	}
+	if isNotificationAPI(api) {
+		data = redactNotification(data)
 	}
 	return CallResult{API: api, Version: resolvedVersion, Method: method, Data: data}, nil
 }

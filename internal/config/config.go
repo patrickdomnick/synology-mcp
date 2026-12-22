@@ -31,6 +31,8 @@ type Config struct {
 	UpstreamCA []byte
 	// Missing names the upstream settings that still have to be provided.
 	Missing []string
+
+	secretsDir string
 }
 
 // ListenAddr defaults to loopback; the container sets it explicitly.
@@ -48,7 +50,7 @@ func Load(getenv func(string) string) (*Config, error) {
 	if dir == "" {
 		dir = "secrets"
 	}
-	cfg := &Config{ListenAddr: ListenAddr(getenv), UpstreamSecrets: map[string]Secret{}}
+	cfg := &Config{ListenAddr: ListenAddr(getenv), UpstreamSecrets: map[string]Secret{}, secretsDir: dir}
 
 	switch strings.ToLower(strings.TrimSpace(getenv("ALLOW_WRITES"))) {
 	case "", "false", "0":

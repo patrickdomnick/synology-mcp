@@ -157,7 +157,7 @@ func requireClient(client *dsm.Client, cfg *config.Config) error {
 
 type searchEndpointsInput struct {
 	Query               string `json:"query,omitempty" jsonschema:"Space-separated keywords to match against API name, method, or summary"`
-	Category            string `json:"category,omitempty" jsonschema:"Optional category filter (e.g. dsm, system, storage, packages, files, docker, users, network, security, tasks, logs)"`
+	Category            string `json:"category,omitempty" jsonschema:"Optional category filter (e.g. dsm, system, storage, packages, files, docker, users, network, security, tasks, logs, notifications)"`
 	Access              string `json:"access,omitempty" jsonschema:"Optional access filter: all (default), read, or write"`
 	IncludeUncatalogued bool   `json:"include_uncatalogued,omitempty" jsonschema:"If true and the NAS is connected, also list matching uncatalogued APIs reported by SYNO.API.Info"`
 }
