@@ -35,6 +35,8 @@ var sensitiveKeySubstrings = []string{
 	"ik_message",
 	"snmp_community",
 	"psk",
+	"pwd",
+	"uni_key",
 }
 
 var sensitiveExactKeys = map[string]struct{}{
