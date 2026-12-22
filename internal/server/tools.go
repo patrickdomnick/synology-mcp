@@ -124,6 +124,8 @@ func registerTools(s *mcp.Server, cfg *config.Config, client *dsm.Client, versio
 		return handleListContainers(ctx, client, cfg, in)
 	})
 
+	registerPhotoTools(s, cfg, client, readOnlyNAS)
+
 	if cfg.AllowWrites {
 		mcp.AddTool(s, &mcp.Tool{
 			Name:        "plan_write",

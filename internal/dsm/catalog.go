@@ -59,7 +59,7 @@ type DiscoveredAPI struct {
 
 // catalog holds every read-only DSM (api, method) pair this server permits.
 // Client.Call enforces this exact allowlist before sending any HTTP request.
-var catalog = []Endpoint{
+var catalog = append(photoCatalog, []Endpoint{
 	// --- dsm ---
 	{
 		API:             "SYNO.API.Info",
@@ -1445,7 +1445,7 @@ var catalog = []Endpoint{
 			{Name: "profile_id", Type: "integer", Required: true, Description: "Webhook profile_id from the list method."},
 		},
 	},
-}
+}...)
 
 var catalogIndex = buildCatalogIndex()
 
