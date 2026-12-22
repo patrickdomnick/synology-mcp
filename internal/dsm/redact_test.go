@@ -165,3 +165,10 @@ func TestRedactCredentialsInText(t *testing.T) {
 		}
 	}
 }
+
+func TestRedactBackupDestination(t *testing.T) {
+	got := RedactValue(map[string]any{"dest": "nas.example.com", "pwd": "x", "uni_key": "x"}, nil).(map[string]any)
+	if got["pwd"] != redacted || got["uni_key"] != redacted || got["dest"] != "nas.example.com" {
+		t.Errorf("unexpected result: %v", got)
+	}
+}

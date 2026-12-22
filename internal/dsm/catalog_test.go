@@ -105,3 +105,25 @@ func TestLookupAndSearch(t *testing.T) {
 		t.Errorf("unexpected multi-token search matches: %+v", multiTok)
 	}
 }
+
+func TestHyperBackupIsReadOnly(t *testing.T) {
+	for _, want := range [][2]string{
+		{"SYNO.Backup.Task", "list"},
+		{"SYNO.Backup.Task", "get"},
+		{"SYNO.Backup.Task", "status"},
+		{"SYNO.Backup.Target", "get"},
+		{"SYNO.Backup.Repository", "list"},
+		{"SYNO.SDS.Backup.Client.Common.Log", "list"},
+		{"SYNO.Backup.Service.VersionBackup.Target", "list"},
+		{"SYNO.SDS.Backup.Server.Common.Log", "list"},
+	} {
+		if ep, ok := LookupRead(want[0], want[1]); !ok || ep.Category != "backup" {
+			t.Errorf("%s %s is missing from the read catalogue", want[0], want[1])
+		}
+	}
+	for _, ep := range AllWrite() {
+		if strings.HasPrefix(ep.API, "SYNO.Backup.") || strings.HasPrefix(ep.API, "SYNO.SDS.Backup.") {
+			t.Errorf("Hyper Backup must stay read-only, found write %s %s", ep.API, ep.Method)
+		}
+	}
+}
