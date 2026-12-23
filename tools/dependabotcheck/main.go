@@ -1,7 +1,8 @@
 // Command dependabotcheck reads a GitHub pull request JSON payload from stdin
 // and prints a JSON auto-merge classification decision to stdout.
-// It allows patch, minor, grouped minor-and-patch, and security alert PRs,
-// holds major version bumps for human review, and fails closed on unknown formats.
+// It allows patch, minor and grouped minor-and-patch PRs, holds major version bumps for
+// human review, and fails closed on unknown formats. Security fixes get no exception: release
+// notes are written by others, so a word in them must not decide about a merge.
 package main
 
 import (
@@ -18,18 +19,14 @@ const versionPattern = "`?v?(\\d+)(?:\\.(\\d+))?(?:\\.(\\d+))?(?:-[0-9A-Za-z._-]
 
 var (
 	detailsRE      = regexp.MustCompile(`(?is)<details\b.*?</details>`)
-	securityHintRE = regexp.MustCompile(`(?i)\b(?:CVE-\d{4}-\d{4,}|GHSA-[0-9a-z]{4}-[0-9a-z]{4}-[0-9a-z]{4})\b|fixes?\s+a\s+security\s+vulnerability`)
 	fromToRE       = regexp.MustCompile(`(?i)\bfrom\s+` + versionPattern + `\s+to\s+` + versionPattern)
 	tableRowRE     = regexp.MustCompile(`(?i)\|\s*\[?[^|\]]+?\]?(?:\([^)]+\))?\s*\|\s*` + versionPattern + `\s*\|\s*` + versionPattern + `\s*\|`)
-	groupedTitleRE = regexp.MustCompile(`(?i)\b(?:gomod|docker|actions)-minor-and-patch\b`)
+	groupedTitleRE = regexp.MustCompile(`(?i)\b(?:npm|pip|docker|actions|go|gomod)-minor-and-patch\b`)
 )
 
 type prInput struct {
-	Title  string `json:"title"`
-	Body   string `json:"body"`
-	Labels []struct {
-		Name string `json:"name"`
-	} `json:"labels"`
+	Title string `json:"title"`
+	Body  string `json:"body"`
 }
 
 // Decision describes whether a CI-passing Dependabot PR is safe to auto-merge.
@@ -99,16 +96,7 @@ func extractVersionBumps(title, body string) []versionBump {
 }
 
 // classifyDependabotPR decides whether a Dependabot PR (that already passed CI) is safe to auto-merge.
-func classifyDependabotPR(title, body string, labels []string) Decision {
-	for _, l := range labels {
-		if strings.EqualFold(strings.TrimSpace(l), "security") {
-			return Decision{AllowAutoMerge: true, Reason: "security_update", MajorBumps: []string{}}
-		}
-	}
-	if securityHintRE.MatchString(title + "\n" + body) {
-		return Decision{AllowAutoMerge: true, Reason: "security_update", MajorBumps: []string{}}
-	}
-
+func classifyDependabotPR(title, body string) Decision {
 	bumps := extractVersionBumps(title, body)
 	majorBumps := make([]string, 0)
 	for _, b := range bumps {
@@ -142,11 +130,7 @@ func run(r io.Reader, w io.Writer) error {
 	if err := dec.Decode(&pr); err != nil {
 		return fmt.Errorf("decode PR JSON: %w", err)
 	}
-	labels := make([]string, 0, len(pr.Labels))
-	for _, l := range pr.Labels {
-		labels = append(labels, l.Name)
-	}
-	decision := classifyDependabotPR(pr.Title, pr.Body, labels)
+	decision := classifyDependabotPR(pr.Title, pr.Body)
 	enc := json.NewEncoder(w)
 	enc.SetEscapeHTML(false)
 	if err := enc.Encode(decision); err != nil {
