@@ -69,6 +69,24 @@ func TestEmptyFoldersKeepRealFiles(t *testing.T) {
 	s.refused("plan_remove_empty_folders", map[string]any{"folders": []string{"/"}}, "folder name")
 }
 
+func TestReorganizeNames(t *testing.T) {
+	library := sampleLibrary()
+	s := openPhotos(t, library, true)
+	named := func(to string, names ...string) map[string]any {
+		return map[string]any{"from": "/Old/Lake", "to": to, "names": names}
+	}
+	job := s.apply(s.plan("plan_photo_reorganize", map[string]any{"moves": []any{
+		named("/Old/Lake/Boats", "only.jpg", "SIZE.jpg"), named("/Clocks", "clock2.jpg"), map[string]any{"from": "/Old", "to": "/Rest"},
+	}}))
+	same(t, "state", []any{job.State, job.Done, job.Error, job.Result["in_new_folder"]}, []any{"done", 6, "", 6})
+	same(t, "files", library.names(), []string{
+		"/Clocks/clock2.jpg", "/Family/Lake/a.jpg", "/Family/Lake/b.jpg", "/Old/Lake/Boats/only.jpg", "/Old/Lake/Boats/size.jpg",
+		"/Phone/renamed.jpg", "/Rest/Lake/a.jpg", "/Rest/Lake/b.jpg", "/Rest/clock.jpg",
+	})
+	s.refused("plan_photo_reorganize", map[string]any{"moves": []any{named("/New", "gone.jpg")}}, "there is no photo gone.jpg")
+	s.refused("plan_photo_reorganize", map[string]any{"moves": []any{named("/A", "a.jpg"), named("/B", "A.JPG")}}, "given twice")
+}
+
 func TestReorganizeRefuses(t *testing.T) {
 	s := openPhotos(t, sampleLibrary(), true)
 	move := func(from, to string) map[string]any {
