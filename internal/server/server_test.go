@@ -36,6 +36,9 @@ func testServerWithMockDSM(t *testing.T, allowWrites bool) (*httptest.Server, *d
 		method := r.PostForm.Get("method")
 		w.Header().Set("Content-Type", "application/json")
 
+		if fakePhotos != nil && fakePhotos.answer(w, r.PostForm) {
+			return
+		}
 		var data any
 		switch api + ":" + method {
 		case "SYNO.API.Info:query":
@@ -230,8 +233,8 @@ func TestStatusTool(t *testing.T) {
 	if got.Version != "test" || got.Mode != "read-only" || got.WritesEnabled || got.UpstreamConfigured || got.CatalogEndpoints == 0 || got.WriteEndpoints == 0 {
 		t.Errorf("unexpected status: %+v", got)
 	}
-	if len(tools.Tools) != 11 {
-		t.Errorf("expected 11 read-only tools when ALLOW_WRITES=false, got %d", len(tools.Tools))
+	if len(tools.Tools) != 14 {
+		t.Errorf("expected 14 read-only tools when ALLOW_WRITES=false, got %d", len(tools.Tools))
 	}
 }
 
@@ -375,8 +378,8 @@ func TestTwoStepWriteToolsWithMockDSM(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(tools.Tools) != 13 {
-		t.Fatalf("expected 13 tools when ALLOW_WRITES=true, got %d", len(tools.Tools))
+	if len(tools.Tools) != 22 {
+		t.Fatalf("expected 22 tools when ALLOW_WRITES=true, got %d", len(tools.Tools))
 	}
 	byName := make(map[string]*mcp.Tool, len(tools.Tools))
 	for _, tool := range tools.Tools {

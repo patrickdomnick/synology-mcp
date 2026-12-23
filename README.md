@@ -18,10 +18,20 @@ Shortcuts:
 - `list_packages` — Installed DSM packages, filterable by status or query.
 - `list_containers` — Container Manager (Docker) containers and Compose projects.
 
-Synology Photos (Shared Space only, read-only; a personal library is visible to its owner alone):
+Synology Photos (Shared Space only; a personal library is visible to its owner alone):
 - `search_photos` — Find photos by keyword (place, person, folder, file name), day range or folder.
 - `list_photo_folders` — Browse the folders.
 - `view_photo` — Look at one photo as a preview image.
+- `analyze_photos` — Look through the whole library: duplicates and the folders they are in, dates in the future, tiny and huge files.
+- `list_photo_albums`, `list_photo_people` — Albums of this account, and people recognised by face.
+
+With `ALLOW_WRITES=true` these stage a change; `apply_write` carries it out after approval:
+- `plan_photo_change` — Set or shift dates, rate, describe, tag, move or delete photos, chosen by ID, word, date or folder.
+- `plan_remove_duplicates` — Delete extra copies. One always stays, and a copy only goes if its checksum equals that of the one that stays.
+- `plan_photo_album`, `plan_photo_folder`, `plan_photo_people` — Albums (including sharing with one DSM user), folders, and names of people.
+- `photo_job` — Progress of a long change, or stop it. One runs at a time.
+
+Deleted photos go to the recycle bin of the shared folder `photo`. If the first one doesn't arrive there, the job stops. The account needs access to that shared folder in File Station.
 
 Write tools (only registered when `ALLOW_WRITES=true`):
 - `plan_write` — Validate and stage an allowlisted DSM write operation without executing it; returns a single-use `plan_id`, parameter preview, and risk note for user approval.

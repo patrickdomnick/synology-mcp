@@ -125,6 +125,8 @@ func registerTools(s *mcp.Server, cfg *config.Config, client *dsm.Client, versio
 	})
 
 	registerPhotoTools(s, cfg, client, readOnlyNAS)
+	library := libraryOf(client)
+	registerPhotoOverview(s, cfg, client, library, readOnlyNAS)
 
 	if cfg.AllowWrites {
 		mcp.AddTool(s, &mcp.Tool{
@@ -142,6 +144,8 @@ func registerTools(s *mcp.Server, cfg *config.Config, client *dsm.Client, versio
 		}, func(ctx context.Context, _ *mcp.CallToolRequest, in applyWriteInput) (*mcp.CallToolResult, applyWriteOutput, error) {
 			return handleApplyWrite(ctx, client, cfg, in)
 		})
+
+		registerPhotoPlans(s, cfg, client, library, readOnlyNAS)
 	}
 }
 

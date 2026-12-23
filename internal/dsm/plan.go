@@ -69,6 +69,11 @@ type pendingPlan struct {
 	upload  *uploadSpec
 	// webhookRef names the secret URL to add to form when applying.
 	webhookRef string
+	// job replaces the request for changes to the photo library.
+	job   PhotoWork
+	total int
+	// ttl replaces planTTL.
+	ttl time.Duration
 }
 
 type planStore struct {
@@ -85,6 +90,14 @@ func newPlanStore() *planStore {
 }
 
 func (s *planStore) put(ep Endpoint, version int, cgiPath string, form url.Values, upload *uploadSpec, webhookRef string, displayParams map[string]any) (WritePlan, error) {
+	return s.add(ep, version, displayParams, pendingPlan{cgiPath: cgiPath, form: cloneValues(form), upload: upload, webhookRef: webhookRef})
+}
+
+func (s *planStore) add(ep Endpoint, version int, displayParams map[string]any, item pendingPlan) (WritePlan, error) {
+	ttl := planTTL
+	if item.ttl > 0 {
+		ttl = item.ttl
+	}
 	idBytes := make([]byte, 16)
 	if _, err := rand.Read(idBytes); err != nil {
 		return WritePlan{}, fmt.Errorf("generating plan ID: %w", err)
@@ -105,22 +118,17 @@ func (s *planStore) put(ep Endpoint, version int, cgiPath string, form url.Value
 		API:         ep.API,
 		Version:     version,
 		Method:      ep.Method,
-		Path:        cgiPath,
+		Path:        item.cgiPath,
 		Params:      displayParams,
 		Summary:     ep.Summary,
 		NeedsAdmin:  ep.NeedsAdmin,
 		Destructive: ep.Destructive,
 		RiskNote:    ep.RiskNote,
 		CreatedAt:   now,
-		ExpiresAt:   now.Add(planTTL),
+		ExpiresAt:   now.Add(ttl),
 	}
-	s.plans[id] = pendingPlan{
-		plan:       wp,
-		cgiPath:    cgiPath,
-		form:       cloneValues(form),
-		upload:     upload,
-		webhookRef: webhookRef,
-	}
+	item.plan = wp
+	s.plans[id] = item
 	return wp, nil
 }
 
@@ -343,7 +351,9 @@ func (c *Client) ApplyWrite(ctx context.Context, planID string) (ApplyResult, er
 	)
 
 	var data any
-	if item.upload != nil {
+	if item.job != nil {
+		data, err = c.startPhotoJob(ctx, item)
+	} else if item.upload != nil {
 		data, err = c.execAuthenticatedMultipart(ctx, item.cgiPath, item.plan.Version, item.upload)
 	} else {
 		data, err = c.execAuthenticatedForm(ctx, item.cgiPath, item.form)

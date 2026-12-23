@@ -19,6 +19,8 @@ const (
 	defaultPhotoLimit = 20
 	maxPhotoLimit     = 100
 	maxFolderLookups  = 20
+	// endOfTime is the end of the year 9999. Broken camera clocks do reach 2100.
+	endOfTime = int64(253402300799)
 )
 
 type searchPhotosInput struct {
@@ -115,7 +117,7 @@ func dayBounds(from, to string) (map[string]any, error) {
 	}
 	// DSM needs both ends of a range.
 	if from != "" && to == "" {
-		params["end_time"] = int64(4102444799) // end of 2099
+		params["end_time"] = endOfTime
 	}
 	if to != "" && from == "" {
 		params["start_time"] = int64(0)
