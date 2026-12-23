@@ -195,6 +195,8 @@ type folderMove struct {
 	From      string `json:"from" jsonschema:"Folder path as it is now, such as /Old/Lake. Its subfolders move along unless they have an entry of their own"`
 	To        string `json:"to" jsonschema:"New folder path, such as /Trips/2007 Lake. Missing folders are created; several folders may go to the same one"`
 	FilesOnly bool   `json:"files_only,omitempty" jsonschema:"Only the files directly in the folder, not its subfolders"`
+	// Names picks single files. They win over any entry for the folder.
+	Names []string `json:"names,omitempty" jsonschema:"Only these files directly in the folder, by name"`
 }
 
 type reorganizeInput struct {
@@ -204,12 +206,16 @@ type reorganizeInput struct {
 
 type movePlan struct {
 	moves []folderMove
+	named map[string]string     // nameKey to the new folder
 	exact map[string]folderMove // files_only
 	deep  map[string]folderMove
 }
 
 // target returns the new folder for a file in dir. The longest matching entry wins.
-func (m movePlan) target(dir string) (string, bool) {
+func (m movePlan) target(dir, name string) (string, bool) {
+	if to, ok := m.named[nameKey(dir, name)]; ok {
+		return to, true
+	}
 	if move, ok := m.exact[dir]; ok {
 		return move.To, true
 	}
@@ -224,7 +230,7 @@ func (m movePlan) target(dir string) (string, bool) {
 }
 
 func readMoves(in []folderMove) (movePlan, error) {
-	plan := movePlan{exact: map[string]folderMove{}, deep: map[string]folderMove{}}
+	plan := movePlan{named: map[string]string{}, exact: map[string]folderMove{}, deep: map[string]folderMove{}}
 	if len(in) == 0 || len(in) > mostMoves {
 		return plan, fmt.Errorf("give 1 to %d moves", mostMoves)
 	}
@@ -236,8 +242,19 @@ func readMoves(in []folderMove) (movePlan, error) {
 		if move.To, err = cleanPath(move.To); err != nil {
 			return plan, err
 		}
-		if !move.FilesOnly && move.From != move.To && under(move.To, []string{move.From}) >= 0 {
-			return plan, fmt.Errorf("%s can't be moved into itself; use files_only to move just its files", move.From)
+		if !move.FilesOnly && len(move.Names) == 0 && move.From != move.To && under(move.To, []string{move.From}) >= 0 {
+			return plan, fmt.Errorf("%s can't be moved into itself; use files_only or names to move just its files", move.From)
+		}
+		plan.moves = append(plan.moves, move)
+		if len(move.Names) > 0 {
+			for _, name := range move.Names {
+				key := nameKey(move.From, name)
+				if _, twice := plan.named[key]; twice {
+					return plan, fmt.Errorf("%s in %s is given twice", name, move.From)
+				}
+				plan.named[key] = move.To
+			}
+			continue
 		}
 		into := plan.deep
 		if move.FilesOnly {
@@ -247,7 +264,6 @@ func readMoves(in []folderMove) (movePlan, error) {
 			return plan, fmt.Errorf("%s is given twice", move.From)
 		}
 		into[move.From] = move
-		plan.moves = append(plan.moves, move)
 	}
 	return plan, nil
 }
@@ -273,14 +289,12 @@ func (p *photoPlanner) reorganize(ctx context.Context, in reorganizeInput) (*mcp
 		return fail(err)
 	}
 
-	taken, wanted, used := map[string]bool{}, map[int64]string{}, map[string]bool{}
+	taken, wanted, here := map[string]bool{}, map[int64]string{}, map[string]bool{}
 	leaving := []libItem{}
 	for _, item := range items {
 		dir := paths[item.FolderID]
-		target, ok := moves.target(dir)
-		if ok {
-			used[target] = true
-		}
+		here[nameKey(dir, item.Filename)] = true
+		target, ok := moves.target(dir, item.Filename)
 		if !ok || target == dir {
 			taken[nameKey(dir, item.Filename)] = true
 			continue
@@ -289,6 +303,11 @@ func (p *photoPlanner) reorganize(ctx context.Context, in reorganizeInput) (*mcp
 		wanted[item.ID] = target
 	}
 	for _, move := range moves.moves {
+		for _, name := range move.Names {
+			if !here[nameKey(move.From, name)] {
+				return fail(fmt.Errorf("there is no photo %s in the folder %s", name, move.From))
+			}
+		}
 		if !slices.ContainsFunc(items, func(i libItem) bool {
 			dir := paths[i.FolderID]
 			return dir == move.From || !move.FilesOnly && under(dir, []string{move.From}) >= 0
@@ -386,6 +405,9 @@ func (p *photoPlanner) settle(ctx context.Context, job *dsm.PhotoJob, moves move
 	job.Note("not found any more in Synology Photos", len(wanted)-right-elsewhere)
 
 	for _, move := range moves.moves {
+		if len(move.Names) > 0 {
+			continue // all of them are photos
+		}
 		files, err := p.files(ctx, move.From, !move.FilesOnly)
 		if err != nil {
 			return err
@@ -393,7 +415,7 @@ func (p *photoPlanner) settle(ctx context.Context, job *dsm.PhotoJob, moves move
 		by := map[string][]string{}
 		for _, file := range files {
 			dir := path.Dir(file)
-			target, ok := moves.target(dir)
+			target, ok := moves.target(dir, path.Base(file))
 			if !ok || target == dir || isJunk(path.Base(file)) || shown[nameKey(dir, path.Base(file))] {
 				continue
 			}
