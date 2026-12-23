@@ -202,6 +202,11 @@ func (c *Client) startPhotoJob(ctx context.Context, item pendingPlan) (PhotoJobS
 			}()
 			return item.job(run, job)
 		}()
+		// A request that was under way when the job was stopped fails with its own
+		// error, which need not mention the stop.
+		if err != nil && errors.Is(run.Err(), context.Canceled) {
+			err = context.Canceled
+		}
 		job.mu.Lock()
 		job.err, job.ended = err, time.Now()
 		job.mu.Unlock()
