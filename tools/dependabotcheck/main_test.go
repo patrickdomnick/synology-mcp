@@ -13,7 +13,6 @@ func TestClassifyDependabotPR(t *testing.T) {
 		name       string
 		title      string
 		body       string
-		labels     []string
 		wantAllow  bool
 		wantReason string
 		wantMajors []string
@@ -62,7 +61,7 @@ func TestClassifyDependabotPR(t *testing.T) {
 		},
 		{
 			name:  "grouped minor and patch table allowed",
-			title: "chore(deps): bump the gomod-minor-and-patch group with 2 updates",
+			title: "chore(deps): bump the npm-minor-and-patch group with 2 updates",
 			body: strings.Join([]string{
 				"Updates 2 dependencies:",
 				"",
@@ -77,7 +76,7 @@ func TestClassifyDependabotPR(t *testing.T) {
 		},
 		{
 			name:  "grouped table containing major bump held",
-			title: "chore(deps): bump the gomod-minor-and-patch group with 2 updates",
+			title: "chore(deps): bump the npm-minor-and-patch group with 2 updates",
 			body: strings.Join([]string{
 				"| Package | From | To |",
 				"| --- | --- | --- |",
@@ -90,34 +89,34 @@ func TestClassifyDependabotPR(t *testing.T) {
 		},
 		{
 			name:       "grouped title fallback without table",
-			title:      "chore(deps): bump the gomod-minor-and-patch group with 2 updates",
+			title:      "chore(deps): bump the npm-minor-and-patch group with 2 updates",
 			body:       "See Dependabot logs for details.",
 			wantAllow:  true,
 			wantReason: "grouped_minor_or_patch",
 			wantMajors: []string{},
 		},
 		{
-			name:       "security label overrides major bump",
+			name:       "security fix with a major bump is held",
 			title:      "chore(deps): bump github.com/example/pkg from 1.0.0 to 2.0.0",
-			labels:     []string{"dependencies", "security"},
-			wantAllow:  true,
-			wantReason: "security_update",
-			wantMajors: []string{},
+			body:       "Addresses CVE-2026-12345 and GHSA-abcd-1234-ef56. Fixes a security vulnerability.",
+			wantAllow:  false,
+			wantReason: "major_version_bump",
+			wantMajors: []string{"1.0.0 -> 2.0.0"},
 		},
 		{
-			name:       "CVE in body overrides major bump",
-			title:      "chore(deps): bump github.com/example/pkg from 1.0.0 to 2.0.0",
+			name:       "security fix with a patch bump",
+			title:      "chore(deps): bump github.com/example/pkg from 1.0.0 to 1.0.1",
 			body:       "Addresses CVE-2026-12345.",
 			wantAllow:  true,
-			wantReason: "security_update",
+			wantReason: "minor_or_patch",
 			wantMajors: []string{},
 		},
 		{
-			name:       "GHSA in body overrides major bump",
-			title:      "chore(deps): bump github.com/example/pkg from 1.0.0 to 2.0.0",
-			body:       "Fixes GHSA-abcd-1234-ef56.",
-			wantAllow:  true,
-			wantReason: "security_update",
+			name:       "a security word doesn't open an unknown format",
+			title:      "chore(deps): update dependencies",
+			body:       "Addresses CVE-2026-12345.",
+			wantAllow:  false,
+			wantReason: "unrecognized_version_format",
 			wantMajors: []string{},
 		},
 		{
@@ -146,7 +145,7 @@ func TestClassifyDependabotPR(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got := classifyDependabotPR(tc.title, tc.body, tc.labels)
+			got := classifyDependabotPR(tc.title, tc.body)
 			if got.AllowAutoMerge != tc.wantAllow {
 				t.Errorf("AllowAutoMerge = %v, want %v (reason=%s)", got.AllowAutoMerge, tc.wantAllow, got.Reason)
 			}

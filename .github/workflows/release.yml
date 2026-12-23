@@ -88,13 +88,14 @@ jobs:
           if [ "${GITHUB_EVENT_NAME}" != "workflow_dispatch" ]; then
             has_releasable=false
             while IFS= read -r subject; do
-              if [[ "${subject}" != *"[skip release]"* ]]; then
+              # Changes to the CI alone don't change the image.
+              if [[ "${subject}" != *"[skip release]"* && ! "${subject}" =~ ^(ci|chore\(ci\)): ]]; then
                 has_releasable=true
                 break
               fi
             done < <(git log --format='%s' "${prev}..${sha}")
             if [ "${has_releasable}" != "true" ]; then
-              echo "All commits since ${prev} include [skip release]; skipping."
+              echo "All commits since ${prev} are for the CI only or include [skip release]; skipping."
               echo "should_release=false" >> "$GITHUB_OUTPUT"
               exit 0
             fi
