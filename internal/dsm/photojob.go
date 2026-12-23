@@ -58,9 +58,12 @@ var photoCalls = map[string]int{
 	"SYNO.FileStation.MD5 start":               2,
 	"SYNO.FileStation.MD5 status":              2,
 	"SYNO.FileStation.List getinfo":            2,
+	"SYNO.FileStation.List list":               2,
+	"SYNO.FileStation.CopyMove start":          3,
+	"SYNO.FileStation.CopyMove status":         3,
 }
 
-// photoReads are the methods in photoCalls that change nothing.
+// photoReads are the methods in photoCalls that change nothing, except for CopyMove.
 var photoReads = []string{"list", "get", "list_item", "list_user_group", "get_status", "start", "status", "getinfo"}
 
 // PhotoJob is one approved change to the photo library. It may outlive the request
@@ -237,7 +240,7 @@ func (c *Client) PhotoCall(ctx context.Context, api, method string, params map[s
 	if !ok {
 		return fmt.Errorf("%w: %s %s", ErrNotAllowed, api, method)
 	}
-	if !c.WritesEnabled() && !slices.Contains(photoReads, method) {
+	if !c.WritesEnabled() && (!slices.Contains(photoReads, method) || api == "SYNO.FileStation.CopyMove") {
 		return ErrWritesDisabled
 	}
 	form := url.Values{"api": {api}, "version": {strconv.Itoa(version)}, "method": {method}}

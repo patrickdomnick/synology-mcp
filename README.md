@@ -28,6 +28,7 @@ Synology Photos (Shared Space only; a personal library is visible to its owner a
 With `ALLOW_WRITES=true` these stage a change; `apply_write` carries it out after approval:
 - `plan_photo_change` — Set or shift dates, rate, describe, tag, move or delete photos, chosen by ID, word, date or folder.
 - `plan_remove_duplicates` — Delete extra copies. One always stays, and a copy only goes if its checksum equals that of the one that stays.
+- `plan_photo_reorganize`, `plan_remove_empty_folders` — Move many folders to a new structure at once, then remove the old ones that are empty. Nothing is overwritten.
 - `plan_photo_album`, `plan_photo_folder`, `plan_photo_people` — Albums (including sharing with one DSM user), folders, and names of people.
 - `photo_job` — Progress of a long change, or stop it. One runs at a time.
 
