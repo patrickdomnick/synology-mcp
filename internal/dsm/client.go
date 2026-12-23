@@ -141,6 +141,7 @@ type Client struct {
 	httpClient  *http.Client
 	log         *slog.Logger
 	plans       *planStore
+	jobs        photoJobs
 	webhookURL  func(ref string) (config.Secret, error)
 
 	authMu      sync.Mutex
@@ -359,6 +360,15 @@ func (c *Client) prepareEndpoint(ep Endpoint, version int, params map[string]any
 }
 
 func (c *Client) execAuthenticatedForm(ctx context.Context, cgiPath string, form url.Values) (any, error) {
+	rawData, err := c.execAuthenticatedRaw(ctx, cgiPath, form)
+	if err != nil {
+		return nil, err
+	}
+	return c.decodeData(rawData)
+}
+
+// execAuthenticatedRaw returns the answer as it is. Only decodeData removes secrets.
+func (c *Client) execAuthenticatedRaw(ctx context.Context, cgiPath string, form url.Values) (json.RawMessage, error) {
 	var usedGen uint64
 	for attempt := 0; attempt < 2; attempt++ {
 		sid, token, gen, err := c.ensureSession(ctx, usedGen)
@@ -380,7 +390,7 @@ func (c *Client) execAuthenticatedForm(ctx context.Context, cgiPath string, form
 			}
 			return nil, err
 		}
-		return c.decodeData(rawData)
+		return rawData, nil
 	}
 	return nil, errors.New("unexpected retry exhaustion")
 }

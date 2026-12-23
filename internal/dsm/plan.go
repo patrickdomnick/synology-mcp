@@ -69,8 +69,11 @@ type pendingPlan struct {
 	upload  *uploadSpec
 	// webhookRef names the secret URL to add to form when applying.
 	webhookRef string
-	// batches replaces form when one plan needs several requests.
-	batches []url.Values
+	// job replaces the request for changes to the photo library.
+	job   PhotoWork
+	total int
+	// ttl replaces planTTL.
+	ttl time.Duration
 }
 
 type planStore struct {
@@ -90,11 +93,11 @@ func (s *planStore) put(ep Endpoint, version int, cgiPath string, form url.Value
 	return s.add(ep, version, displayParams, pendingPlan{cgiPath: cgiPath, form: cloneValues(form), upload: upload, webhookRef: webhookRef})
 }
 
-func (s *planStore) putBatches(ep Endpoint, version int, cgiPath string, batches []url.Values, displayParams map[string]any) (WritePlan, error) {
-	return s.add(ep, version, displayParams, pendingPlan{cgiPath: cgiPath, batches: batches})
-}
-
 func (s *planStore) add(ep Endpoint, version int, displayParams map[string]any, item pendingPlan) (WritePlan, error) {
+	ttl := planTTL
+	if item.ttl > 0 {
+		ttl = item.ttl
+	}
 	idBytes := make([]byte, 16)
 	if _, err := rand.Read(idBytes); err != nil {
 		return WritePlan{}, fmt.Errorf("generating plan ID: %w", err)
@@ -122,7 +125,7 @@ func (s *planStore) add(ep Endpoint, version int, displayParams map[string]any, 
 		Destructive: ep.Destructive,
 		RiskNote:    ep.RiskNote,
 		CreatedAt:   now,
-		ExpiresAt:   now.Add(planTTL),
+		ExpiresAt:   now.Add(ttl),
 	}
 	item.plan = wp
 	s.plans[id] = item
@@ -348,8 +351,8 @@ func (c *Client) ApplyWrite(ctx context.Context, planID string) (ApplyResult, er
 	)
 
 	var data any
-	if item.batches != nil {
-		data, err = c.applyBatches(ctx, item)
+	if item.job != nil {
+		data, err = c.startPhotoJob(ctx, item)
 	} else if item.upload != nil {
 		data, err = c.execAuthenticatedMultipart(ctx, item.cgiPath, item.plan.Version, item.upload)
 	} else {
