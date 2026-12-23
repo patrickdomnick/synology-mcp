@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"path"
@@ -36,6 +37,8 @@ type fakeLibrary struct {
 	calls     []string
 	forms     []url.Values
 	tags      []string
+	tagged    []string
+	others    []string // files that Photos does not show
 	albums    map[int64]string
 	albumItem []int64
 	shares    []string
@@ -132,6 +135,8 @@ func (f *fakeLibrary) answer(w http.ResponseWriter, form url.Values) bool {
 		}
 		return reply(map[string]any{"error_list": []any{}})
 	case "FotoTeam.Browse.Item:add_tag", "FotoTeam.Browse.Item:remove_tag":
+		read("id", &ids)
+		f.tagged = append(f.tagged, fmt.Sprint(form.Get("tag"), ids))
 		return reply(map[string]any{"error_list": []any{map[string]any{"id": 1}}})
 	case "FotoTeam.Browse.GeneralTag:list":
 		return reply(map[string]any{"list": []any{map[string]any{"id": 1, "name": "Trip"}}})
@@ -141,6 +146,9 @@ func (f *fakeLibrary) answer(w http.ResponseWriter, form url.Values) bool {
 	case "FotoTeam.Browse.Folder:get":
 		var id int64
 		read("id", &id)
+		if id == 0 {
+			id = 1
+		}
 		if name := f.folders[id]; name != "" {
 			return reply(map[string]any{"folder": map[string]any{"id": id, "name": name}})
 		}
@@ -156,12 +164,31 @@ func (f *fakeLibrary) answer(w http.ResponseWriter, form url.Values) bool {
 		}
 		return reply(map[string]any{"list": list})
 	case "FotoTeam.Browse.Folder:create":
-		return reply(map[string]any{"folder": map[string]any{"id": 99}})
+		var target int64
+		var name string
+		read("target_id", &target)
+		read("name", &name)
+		id := int64(99)
+		for f.folders[id] != "" {
+			id++
+		}
+		f.folders[id] = path.Join(f.folders[target], name)
+		return reply(map[string]any{"folder": map[string]any{"id": id}})
 	case "FotoTeam.Browse.Person:list":
 		return reply(map[string]any{"list": []any{}})
 	case "FotoTeam.Browse.Person:merge", "Foto.Browse.Album:set_name", "Foto.Browse.Album:delete":
 		return reply(map[string]any{})
 	case "FotoTeam.BackgroundTask.File:delete":
+		var folders []int64
+		read("folder_id", &folders)
+		for _, id := range folders {
+			gone := f.folders[id]
+			if !f.noBin {
+				f.bin = append(f.bin, "/photo/#recycle"+gone)
+			}
+			maps.DeleteFunc(f.folders, func(_ int64, name string) bool { return under(name, []string{gone}) >= 0 })
+			f.others = slices.DeleteFunc(f.others, func(name string) bool { return under(name, []string{"/photo" + gone}) >= 0 })
+		}
 		read("item_id", &ids)
 		f.files = slices.DeleteFunc(f.files, func(file fakeFile) bool {
 			if !slices.Contains(ids, file.ID) {
@@ -202,11 +229,52 @@ func (f *fakeLibrary) answer(w http.ResponseWriter, form url.Values) bool {
 			}
 		}
 		return fail(599)
+	case "FileStation.CopyMove:start":
+		var files []string
+		var folder string
+		read("path", &files)
+		read("dest_folder_path", &folder)
+		if form.Get("remove_src") != "true" || form.Has("overwrite") {
+			return fail(400)
+		}
+		for i, name := range f.others {
+			if name == files[0] {
+				f.others[i] = folder + "/" + path.Base(name)
+			}
+		}
+		return reply(map[string]any{"taskid": "move"})
+	case "FileStation.CopyMove:status":
+		return reply(map[string]any{"finished": true})
+	case "FileStation.List:list":
+		var dir string
+		read("folder_path", &dir)
+		list := []any{}
+		for _, name := range f.folders {
+			if name != "/" && path.Dir("/photo"+name) == dir {
+				list = append(list, map[string]any{"name": path.Base(name), "isdir": true})
+			}
+		}
+		for _, file := range f.files {
+			if path.Dir(f.path(file)) == dir {
+				list = append(list, map[string]any{"name": file.Filename, "isdir": false})
+			}
+		}
+		for _, name := range f.others {
+			if path.Dir(name) == dir {
+				list = append(list, map[string]any{"name": path.Base(name), "isdir": false})
+			}
+		}
+		return reply(map[string]any{"files": list[min(offset, len(list)):min(offset+limit, len(list))]})
 	case "FileStation.List:getinfo":
 		var files []string
 		read("path", &files)
-		if slices.Contains(f.bin, files[0]) || slices.ContainsFunc(f.files, func(i fakeFile) bool { return f.path(i) == files[0] }) {
+		if slices.Contains(f.bin, files[0]) || slices.Contains(f.others, files[0]) || slices.ContainsFunc(f.files, func(i fakeFile) bool { return f.path(i) == files[0] }) {
 			return reply(map[string]any{"files": []any{map[string]any{"path": files[0], "isdir": false}}})
+		}
+		for _, name := range f.folders {
+			if "/photo"+name == files[0] {
+				return reply(map[string]any{"files": []any{map[string]any{"path": files[0], "isdir": true}}})
+			}
 		}
 		return reply(map[string]any{"files": []any{map[string]any{"path": files[0], "code": 408}}})
 	case "Foto.Browse.Album:list":

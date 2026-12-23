@@ -378,8 +378,8 @@ func TestTwoStepWriteToolsWithMockDSM(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(tools.Tools) != 22 {
-		t.Fatalf("expected 22 tools when ALLOW_WRITES=true, got %d", len(tools.Tools))
+	if len(tools.Tools) != 24 {
+		t.Fatalf("expected 24 tools when ALLOW_WRITES=true, got %d", len(tools.Tools))
 	}
 	byName := make(map[string]*mcp.Tool, len(tools.Tools))
 	for _, tool := range tools.Tools {

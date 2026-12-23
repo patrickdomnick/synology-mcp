@@ -75,6 +75,10 @@ func registerPhotoPlans(s *mcp.Server, cfg *config.Config, client *dsm.Client, l
 		"Stage creating, filling, renaming, sharing or deleting an album in Synology Photos. Albums only point to photos; deleting one deletes no photo. They belong to this server's account, so share a new one with the user's DSM name.", p.album)
 	addPhotoPlan(s, cfg, client, planOnly, "plan_photo_folder",
 		"Stage creating, renaming or moving a folder of Synology Photos (Shared Space).", p.folder)
+	addPhotoPlan(s, cfg, client, planOnly, "plan_photo_reorganize",
+		"Stage moving many folders of the Synology Photos library (Shared Space) to a new structure at once: photos keep their tags, albums and faces, missing folders are created, folders can be merged. Remove copies first with plan_remove_duplicates and the old folders afterwards with plan_remove_empty_folders.", p.reorganize)
+	addPhotoPlan(s, cfg, client, planOnly, "plan_remove_empty_folders",
+		"Stage removing folders of Synology Photos (Shared Space) that hold no files any more. Shows which files are still in the others.", p.emptyFolders)
 	addPhotoPlan(s, cfg, client, planOnly, "plan_photo_people",
 		"Stage naming, merging, hiding or showing people that Synology Photos recognised by face.", p.people)
 	mcp.AddTool(s, &mcp.Tool{
@@ -443,6 +447,8 @@ func (p *photoPlanner) remove(ctx context.Context, job *dsm.PhotoJob, items []li
 type duplicatesInput struct {
 	Prefer    []string `json:"prefer,omitempty" jsonschema:"Folder paths in order of preference, such as /Family. The copy in the first matching folder stays, with its subfolders"`
 	OnlyUnder []string `json:"only_under,omitempty" jsonschema:"Delete copies only in these folders and below; copies elsewhere stay"`
+	Avoid     []string `json:"avoid,omitempty" jsonschema:"Folder paths whose copy goes if there is another one elsewhere, such as a folder of unsorted photos"`
+	TagOrigin []string `json:"tag_origin,omitempty" jsonschema:"Folder paths, such as /Alex. If a copy from there is deleted, the photo that stays gets the folder name as a tag"`
 	Limit     int      `json:"limit,omitempty" jsonschema:"At most this many deletions, for a first try"`
 }
 
@@ -459,7 +465,11 @@ func (p *photoPlanner) duplicates(ctx context.Context, in duplicatesInput) (*mcp
 	if err != nil {
 		return fail(err)
 	}
-	for _, folder := range slices.Concat(in.Prefer, in.OnlyUnder) {
+	tags, err := originTags(in.TagOrigin)
+	if err != nil {
+		return fail(err)
+	}
+	for _, folder := range slices.Concat(in.Prefer, in.OnlyUnder, in.Avoid) {
 		found := false
 		for _, path := range paths {
 			found = found || under(path, []string{folder}) >= 0
@@ -469,6 +479,9 @@ func (p *photoPlanner) duplicates(ctx context.Context, in duplicatesInput) (*mcp
 		}
 	}
 	rank := func(i libItem) int {
+		if n := under(paths[i.FolderID], in.Avoid); n >= 0 {
+			return len(in.Prefer) + 1 + n
+		}
 		if n := under(paths[i.FolderID], in.Prefer); n >= 0 {
 			return n
 		}
@@ -512,13 +525,24 @@ func (p *photoPlanner) duplicates(ctx context.Context, in duplicatesInput) (*mcp
 	summary := fmt.Sprintf("Delete %d extra copies (%.1f GB) from Synology Photos, one copy of each photo stays", len(pairs), float64(bytes)/1e9)
 	return p.plan(summary, riskDelete+" A copy is only deleted if its content is the same as that of the one that stays, bit by bit.", true, len(pairs), map[string]any{
 		"copies": len(pairs), "bytes": bytes, "deleted_from": most(from, 20), "stays_in": most(stays, 20), "examples": examples,
-	}, func(ctx context.Context, job *dsm.PhotoJob) error { return p.removeCopies(ctx, job, pairs, paths) })
+	}, func(ctx context.Context, job *dsm.PhotoJob) error {
+		return p.removeCopies(ctx, job, pairs, paths, tags)
+	})
 }
 
-func (p *photoPlanner) removeCopies(ctx context.Context, job *dsm.PhotoJob, pairs []copyPair, paths map[int64]string) error {
+func (p *photoPlanner) removeCopies(ctx context.Context, job *dsm.PhotoJob, pairs []copyPair, paths map[int64]string, tags map[string]string) (err error) {
+	// Tags come last: Photos may write them into the files, which would then differ
+	// from their other copies.
+	tagged := map[string][]libItem{}
+	defer func() {
+		if ctx.Err() != nil {
+			ctx = context.WithoutCancel(ctx)
+		}
+		err = errors.Join(err, p.addTags(ctx, job, tagged))
+	}()
 	check, failures := true, 0
 	for batch := range slices.Chunk(pairs, fileBatch) {
-		same, sums := []libItem{}, map[int64]string{}
+		same, sums, from := []libItem{}, map[int64]string{}, map[string][]libItem{}
 		sum := func(item libItem) (string, error) {
 			if s, ok := sums[item.ID]; ok {
 				return s, nil
@@ -556,6 +580,9 @@ func (p *photoPlanner) removeCopies(ctx context.Context, job *dsm.PhotoJob, pair
 				continue
 			}
 			same = append(same, pair.drop)
+			if tag := originOf(paths[pair.drop.FolderID], tags); tag != "" {
+				from[tag] = append(from[tag], pair.keep)
+			}
 		}
 		if len(same) == 0 {
 			continue
@@ -564,6 +591,9 @@ func (p *photoPlanner) removeCopies(ctx context.Context, job *dsm.PhotoJob, pair
 			return err
 		}
 		job.Note("deleted", len(same))
+		for tag, keep := range from {
+			tagged[tag] = append(tagged[tag], keep...)
+		}
 		check = false
 	}
 	return nil
