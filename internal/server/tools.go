@@ -142,6 +142,8 @@ func registerTools(s *mcp.Server, cfg *config.Config, client *dsm.Client, versio
 		}, func(ctx context.Context, _ *mcp.CallToolRequest, in applyWriteInput) (*mcp.CallToolResult, applyWriteOutput, error) {
 			return handleApplyWrite(ctx, client, cfg, in)
 		})
+
+		registerPhotoWriteTools(s, cfg, client, readOnlyNAS)
 	}
 }
 

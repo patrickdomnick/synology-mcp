@@ -113,7 +113,7 @@ func testServerWithMockDSM(t *testing.T, allowWrites bool) (*httptest.Server, *d
 				items[i] = map[string]any{"id": i, "msg": strings.Repeat("log-entry-", 10)}
 			}
 			data = map[string]any{"total": 40, "items": items}
-		case "SYNO.FotoTeam.Browse.Item:list", "SYNO.FotoTeam.Search.Search:list_item", "SYNO.FotoTeam.Browse.Item:get",
+		case "SYNO.FotoTeam.Browse.Item:list", "SYNO.FotoTeam.Browse.Item:set", "SYNO.FotoTeam.Search.Search:list_item", "SYNO.FotoTeam.Browse.Item:get",
 			"SYNO.FotoTeam.Browse.Folder:get", "SYNO.FotoTeam.Browse.Folder:list", "SYNO.FotoTeam.Thumbnail:get":
 			if mockPhotos(w, r.PostForm, api+":"+method, &data) {
 				return
@@ -375,8 +375,8 @@ func TestTwoStepWriteToolsWithMockDSM(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(tools.Tools) != 13 {
-		t.Fatalf("expected 13 tools when ALLOW_WRITES=true, got %d", len(tools.Tools))
+	if len(tools.Tools) != 14 {
+		t.Fatalf("expected 14 tools when ALLOW_WRITES=true, got %d", len(tools.Tools))
 	}
 	byName := make(map[string]*mcp.Tool, len(tools.Tools))
 	for _, tool := range tools.Tools {

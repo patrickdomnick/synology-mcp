@@ -18,10 +18,11 @@ Shortcuts:
 - `list_packages` — Installed DSM packages, filterable by status or query.
 - `list_containers` — Container Manager (Docker) containers and Compose projects.
 
-Synology Photos (Shared Space only, read-only; a personal library is visible to its owner alone):
+Synology Photos (Shared Space only; a personal library is visible to its owner alone):
 - `search_photos` — Find photos by keyword (place, person, folder, file name), day range or folder.
 - `list_photo_folders` — Browse the folders.
 - `view_photo` — Look at one photo as a preview image.
+- `plan_photo_date` — With `ALLOW_WRITES=true`: stage a new date taken for up to 500 photos, chosen by ID or by their current date (a wrong camera clock, for example). `apply_write` carries it out after approval. Nothing else about a photo can be changed.
 
 Write tools (only registered when `ALLOW_WRITES=true`):
 - `plan_write` — Validate and stage an allowlisted DSM write operation without executing it; returns a single-use `plan_id`, parameter preview, and risk note for user approval.

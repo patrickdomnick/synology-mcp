@@ -13,6 +13,9 @@ import (
 // A JPEG header is enough: the client looks at the first bytes.
 var testJPEG = []byte("\xff\xd8\xff\xe0\x00\x10JFIF\x00example")
 
+// photoSets collects the changes the mock was asked for.
+var photoSets []url.Values
+
 // mockPhotos answers like Synology Photos. It returns true if it wrote the answer itself.
 func mockPhotos(w http.ResponseWriter, form url.Values, call string, data *any) bool {
 	item := func(id int, folder int) map[string]any {
@@ -35,7 +38,22 @@ func mockPhotos(w http.ResponseWriter, form url.Values, call string, data *any) 
 			return fail(120)
 		}
 		*data = map[string]any{"list": []any{item(1, 5), item(2, 5), item(3, 5)}}
+	case "SYNO.FotoTeam.Browse.Item:set":
+		photoSets = append(photoSets, form)
+		refused := []any{}
+		if strings.Contains(form.Get("id"), "[7]") {
+			refused = append(refused, map[string]any{"id": 7, "code": 641})
+		}
+		*data = map[string]any{"error_list": refused}
 	case "SYNO.FotoTeam.Browse.Item:list":
+		if form.Get("start_time") == "4102444800" && form.Get("end_time") == "253402300799" {
+			many := []any{}
+			for i := range 30 {
+				many = append(many, item(i+1, 5))
+			}
+			*data = map[string]any{"list": many}
+			return false
+		}
 		if form.Get("folder_id") != "5" {
 			return fail(120)
 		}
@@ -131,5 +149,75 @@ func TestPhotoTools(t *testing.T) {
 		if text, _ := res.Content[0].(*mcp.TextContent); !res.IsError || text == nil || !strings.Contains(text.Text, c.want) {
 			t.Errorf("%s: want an error with %q, got %+v", name, c.want, res)
 		}
+	}
+}
+
+func TestPlanPhotoDate(t *testing.T) {
+	photoSets = nil
+	ts, dsmClient := testServerWithMockDSM(t, true)
+	defer func() { _ = dsmClient.Close(t.Context()) }()
+	session, err := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "0"}, nil).Connect(t.Context(),
+		&mcp.StreamableClientTransport{Endpoint: ts.URL + "/mcp", HTTPClient: &http.Client{Transport: withToken{}}, DisableStandaloneSSE: true}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	call := func(tool string, args map[string]any) *mcp.CallToolResult {
+		t.Helper()
+		res, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: tool, Arguments: args})
+		if err != nil {
+			t.Fatalf("%s: %v", tool, err)
+		}
+		return res
+	}
+	wantError := func(name, want string, res *mcp.CallToolResult) {
+		t.Helper()
+		if text, _ := res.Content[0].(*mcp.TextContent); !res.IsError || text == nil || !strings.Contains(text.Text, want) {
+			t.Errorf("%s: want an error with %q, got %+v", name, want, res)
+		}
+	}
+
+	var planned planWriteOutput
+	decodeStructured(t, call("plan_photo_date", map[string]any{"from": "2100-01-01", "date": "2007-07-02"}), &planned)
+	if len(photoSets) != 0 {
+		t.Fatal("planning must not change anything")
+	}
+	if !strings.Contains(planned.Plan.Summary, "30 photos") || !strings.Contains(planned.Plan.Summary, "2007-07-02 12:00") || planned.Plan.RiskNote == "" {
+		t.Errorf("the plan must say what happens: %+v", planned.Plan)
+	}
+	if old, _ := planned.Plan.Params["old_dates"].(map[string]any); old["2024-05-31 10:30"] != float64(30) {
+		t.Errorf("the plan must list the old dates: %+v", planned.Plan.Params)
+	}
+	if res := call("apply_write", map[string]any{"plan_id": planned.Plan.PlanID}); res.IsError {
+		t.Fatalf("apply failed: %+v", res.Content[0])
+	}
+	if len(photoSets) != 2 || photoSets[0].Get("time") != "1183377600" || photoSets[1].Get("id") != "[26,27,28,29,30]" {
+		t.Errorf("unexpected requests: %v", photoSets)
+	}
+	wantError("second use", "not found or already applied", call("apply_write", map[string]any{"plan_id": planned.Plan.PlanID}))
+
+	decodeStructured(t, call("plan_photo_date", map[string]any{"ids": []int{7, 7}, "date": "2007-07-02 09:05"}), &planned)
+	wantError("refused item", "refused 1 items", call("apply_write", map[string]any{"plan_id": planned.Plan.PlanID}))
+
+	sent := len(photoSets)
+	for name, c := range map[string]struct {
+		args map[string]any
+		want string
+	}{
+		"nothing chosen":   {map[string]any{"date": "2007-07-02"}, "choose the photos"},
+		"folder only":      {map[string]any{"folder_id": 5, "date": "2007-07-02"}, "choose the photos"},
+		"ids and range":    {map[string]any{"ids": []int{7}, "from": "2100-01-01", "date": "2007-07-02"}, "use either ids"},
+		"unknown photo":    {map[string]any{"ids": []int{8}, "date": "2007-07-02"}, "found only 0 of 1"},
+		"bad date":         {map[string]any{"ids": []int{7}, "date": "2.7.2007"}, "date must look like"},
+		"future":           {map[string]any{"ids": []int{7}, "date": "2100-01-01"}, "in the future"},
+		"before the epoch": {map[string]any{"ids": []int{7}, "date": "1969-12-31"}, "before 1970"},
+	} {
+		wantError(name, c.want, call("plan_photo_date", c.args))
+	}
+	// The DSM method behind it can change more than dates, so it stays out of plan_write.
+	wantError("generic write", "not in the write allowlist", call("plan_write", map[string]any{
+		"api": "SYNO.FotoTeam.Browse.Item", "method": "set", "params": map[string]any{"id": "[7]", "description": "x"}}))
+	if len(photoSets) != sent {
+		t.Error("a refused plan reached DSM")
 	}
 }

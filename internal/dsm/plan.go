@@ -69,6 +69,8 @@ type pendingPlan struct {
 	upload  *uploadSpec
 	// webhookRef names the secret URL to add to form when applying.
 	webhookRef string
+	// batches replaces form when one plan needs several requests.
+	batches []url.Values
 }
 
 type planStore struct {
@@ -85,6 +87,14 @@ func newPlanStore() *planStore {
 }
 
 func (s *planStore) put(ep Endpoint, version int, cgiPath string, form url.Values, upload *uploadSpec, webhookRef string, displayParams map[string]any) (WritePlan, error) {
+	return s.add(ep, version, displayParams, pendingPlan{cgiPath: cgiPath, form: cloneValues(form), upload: upload, webhookRef: webhookRef})
+}
+
+func (s *planStore) putBatches(ep Endpoint, version int, cgiPath string, batches []url.Values, displayParams map[string]any) (WritePlan, error) {
+	return s.add(ep, version, displayParams, pendingPlan{cgiPath: cgiPath, batches: batches})
+}
+
+func (s *planStore) add(ep Endpoint, version int, displayParams map[string]any, item pendingPlan) (WritePlan, error) {
 	idBytes := make([]byte, 16)
 	if _, err := rand.Read(idBytes); err != nil {
 		return WritePlan{}, fmt.Errorf("generating plan ID: %w", err)
@@ -105,7 +115,7 @@ func (s *planStore) put(ep Endpoint, version int, cgiPath string, form url.Value
 		API:         ep.API,
 		Version:     version,
 		Method:      ep.Method,
-		Path:        cgiPath,
+		Path:        item.cgiPath,
 		Params:      displayParams,
 		Summary:     ep.Summary,
 		NeedsAdmin:  ep.NeedsAdmin,
@@ -114,13 +124,8 @@ func (s *planStore) put(ep Endpoint, version int, cgiPath string, form url.Value
 		CreatedAt:   now,
 		ExpiresAt:   now.Add(planTTL),
 	}
-	s.plans[id] = pendingPlan{
-		plan:       wp,
-		cgiPath:    cgiPath,
-		form:       cloneValues(form),
-		upload:     upload,
-		webhookRef: webhookRef,
-	}
+	item.plan = wp
+	s.plans[id] = item
 	return wp, nil
 }
 
@@ -343,7 +348,9 @@ func (c *Client) ApplyWrite(ctx context.Context, planID string) (ApplyResult, er
 	)
 
 	var data any
-	if item.upload != nil {
+	if item.batches != nil {
+		data, err = c.applyBatches(ctx, item)
+	} else if item.upload != nil {
 		data, err = c.execAuthenticatedMultipart(ctx, item.cgiPath, item.plan.Version, item.upload)
 	} else {
 		data, err = c.execAuthenticatedForm(ctx, item.cgiPath, item.form)
