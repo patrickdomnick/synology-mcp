@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 )
@@ -23,6 +24,9 @@ type Config struct {
 	Token Secret
 	// AllowWrites enables two-step plan_write/apply_write tools when true.
 	AllowWrites bool
+	// FileFolders are the File Station folders in which plan_file_move may move files.
+	// Without any, the tool does not exist.
+	FileFolders []string
 	// UpstreamURL is nil until it is configured.
 	UpstreamURL *url.URL
 	// UpstreamSecrets is keyed by file name.
@@ -59,6 +63,18 @@ func Load(getenv func(string) string) (*Config, error) {
 		cfg.AllowWrites = true
 	default:
 		return nil, errors.New("ALLOW_WRITES must be true or false")
+	}
+
+	for _, folder := range strings.Split(getenv("FILE_FOLDERS"), ";") {
+		if folder = strings.TrimSpace(folder); folder == "" {
+			continue
+		}
+		folder = strings.TrimSuffix(folder, "/")
+		// A whole shared folder would be too much: it also holds what DSM keeps there.
+		if path.Clean(folder) != folder || !strings.HasPrefix(folder, "/") || strings.Count(folder, "/") < 2 || strings.ContainsAny(folder, "#@") {
+			return nil, errors.New("FILE_FOLDERS must list folders inside shared folders, such as /homes/ada/Documents, separated by ;")
+		}
+		cfg.FileFolders = append(cfg.FileFolders, folder)
 	}
 
 	token, err := readSecret(dir, tokenFile)

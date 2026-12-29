@@ -137,6 +137,7 @@ func testServerWithMockDSM(t *testing.T, allowWrites bool) (*httptest.Server, *d
 	cfg := &config.Config{
 		Token:       testToken,
 		AllowWrites: allowWrites,
+		FileFolders: []string{"/photo/Docs"},
 		UpstreamURL: u,
 		UpstreamSecrets: map[string]config.Secret{
 			"synology_username": "mcp-reader",
@@ -378,8 +379,8 @@ func TestTwoStepWriteToolsWithMockDSM(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(tools.Tools) != 24 {
-		t.Fatalf("expected 24 tools when ALLOW_WRITES=true, got %d", len(tools.Tools))
+	if len(tools.Tools) != 25 {
+		t.Fatalf("expected 25 tools when ALLOW_WRITES=true, got %d", len(tools.Tools))
 	}
 	byName := make(map[string]*mcp.Tool, len(tools.Tools))
 	for _, tool := range tools.Tools {

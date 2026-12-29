@@ -107,3 +107,16 @@ func TestLoadAllowWrites(t *testing.T) {
 		t.Error("ALLOW_WRITES=maybe succeeded, want error")
 	}
 }
+
+func TestLoadFileFolders(t *testing.T) {
+	dir := secretsDir(t, map[string]string{tokenFile: testToken})
+	cfg, err := Load(env(map[string]string{"SECRETS_DIR": dir, "FILE_FOLDERS": " /homes/ada/Documents/ ;/docs/a, b;"}))
+	if err != nil || !slices.Equal(cfg.FileFolders, []string{"/homes/ada/Documents", "/docs/a, b"}) {
+		t.Errorf("got %v, %v", cfg, err)
+	}
+	for _, bad := range []string{"/", "/homes", "homes/ada", "/homes/ada/../bob", "/homes/#recycle", "/photo/@eaDir"} {
+		if _, err := Load(env(map[string]string{"SECRETS_DIR": dir, "FILE_FOLDERS": bad})); err == nil {
+			t.Errorf("FILE_FOLDERS=%q succeeded, want error", bad)
+		}
+	}
+}

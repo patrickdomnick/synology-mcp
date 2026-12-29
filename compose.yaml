@@ -11,6 +11,7 @@ services:
     environment:
       SYNOLOGY_URL: ${SYNOLOGY_URL:-}
       ALLOW_WRITES: ${ALLOW_WRITES:-false}
+      FILE_FOLDERS: ${FILE_FOLDERS:-}
     volumes:
       - ./secrets:/run/secrets:ro
     read_only: true

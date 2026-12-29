@@ -61,6 +61,8 @@ var photoCalls = map[string]int{
 	"SYNO.FileStation.List list":               2,
 	"SYNO.FileStation.CopyMove start":          3,
 	"SYNO.FileStation.CopyMove status":         3,
+	"SYNO.FileStation.Rename rename":           2,
+	"SYNO.FileStation.CreateFolder create":     2,
 }
 
 // photoReads are the methods in photoCalls that change nothing, except for CopyMove.
@@ -161,11 +163,17 @@ type photoJobs struct {
 
 // PlanPhotoJob stages a change to the photo library. Nothing runs before ApplyWrite.
 func (c *Client) PlanPhotoJob(summary, risk string, destructive bool, total int, display map[string]any, work PhotoWork) (WritePlan, error) {
+	return c.PlanJob("Synology Photos", summary, risk, destructive, total, display, work)
+}
+
+// PlanJob stages a change that takes several requests. Photo and file jobs share one
+// queue: only one runs at a time.
+func (c *Client) PlanJob(api, summary, risk string, destructive bool, total int, display map[string]any, work PhotoWork) (WritePlan, error) {
 	if !c.WritesEnabled() {
 		return WritePlan{}, ErrWritesDisabled
 	}
 	shown, _ := RedactValue(display, c.activeSecrets()).(map[string]any)
-	return c.plans.add(Endpoint{API: "Synology Photos", Method: "job", Summary: summary, Destructive: destructive, RiskNote: risk}, 0, shown,
+	return c.plans.add(Endpoint{API: api, Method: "job", Summary: summary, Destructive: destructive, RiskNote: risk}, 0, shown,
 		pendingPlan{job: work, total: total, ttl: photoPlanTTL})
 }
 

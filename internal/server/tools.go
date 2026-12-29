@@ -146,6 +146,7 @@ func registerTools(s *mcp.Server, cfg *config.Config, client *dsm.Client, versio
 		})
 
 		registerPhotoPlans(s, cfg, client, library, readOnlyNAS)
+		registerFileMoves(s, cfg, client, readOnlyNAS)
 	}
 }
 

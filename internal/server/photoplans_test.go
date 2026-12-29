@@ -34,6 +34,7 @@ type fakeLibrary struct {
 	bin       []string
 	noBin     bool
 	hang      bool
+	stuck     bool // File Station can't move
 	calls     []string
 	forms     []url.Values
 	tags      []string
@@ -237,12 +238,31 @@ func (f *fakeLibrary) answer(w http.ResponseWriter, form url.Values) bool {
 		if form.Get("remove_src") != "true" || form.Has("overwrite") {
 			return fail(400)
 		}
+		if f.stuck {
+			return fail(1002)
+		}
 		for i, name := range f.others {
 			if name == files[0] {
 				f.others[i] = folder + "/" + path.Base(name)
 			}
 		}
 		return reply(map[string]any{"taskid": "move"})
+	case "FileStation.Rename:rename":
+		var files, names []string
+		read("path", &files)
+		read("name", &names)
+		for i, name := range f.others {
+			if name == files[0] {
+				f.others[i] = path.Dir(name) + "/" + names[0]
+			}
+		}
+		return reply(map[string]any{})
+	case "FileStation.CreateFolder:create":
+		var dirs, names []string
+		read("folder_path", &dirs)
+		read("name", &names)
+		f.folders[int64(len(f.folders)+50)] = strings.TrimPrefix(dirs[0], "/photo") + "/" + names[0]
+		return reply(map[string]any{})
 	case "FileStation.CopyMove:status":
 		return reply(map[string]any{"finished": true})
 	case "FileStation.List:list":
@@ -269,7 +289,7 @@ func (f *fakeLibrary) answer(w http.ResponseWriter, form url.Values) bool {
 		var files []string
 		read("path", &files)
 		if slices.Contains(f.bin, files[0]) || slices.Contains(f.others, files[0]) || slices.ContainsFunc(f.files, func(i fakeFile) bool { return f.path(i) == files[0] }) {
-			return reply(map[string]any{"files": []any{map[string]any{"path": files[0], "isdir": false}}})
+			return reply(map[string]any{"files": []any{map[string]any{"path": files[0], "isdir": false, "additional": map[string]any{"size": 100, "time": map[string]any{"mtime": 7}}}}})
 		}
 		for _, name := range f.folders {
 			if "/photo"+name == files[0] {

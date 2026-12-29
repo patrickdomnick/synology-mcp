@@ -30,6 +30,7 @@ With `ALLOW_WRITES=true` these stage a change; `apply_write` carries it out afte
 - `plan_remove_duplicates` — Delete extra copies. One always stays, and a copy only goes if its checksum equals that of the one that stays.
 - `plan_photo_reorganize`, `plan_remove_empty_folders` — Move many folders to a new structure at once, then remove the old ones that are empty. Nothing is overwritten.
 - `plan_photo_album`, `plan_photo_folder`, `plan_photo_people` — Albums (including sharing with one DSM user), folders, and names of people.
+- `plan_file_move` — Move or rename up to 50 files inside the folders that `FILE_FOLDERS` names. Nothing is overwritten or deleted. Without that setting the tool does not exist.
 - `photo_job` — Progress of a long change, or stop it. One runs at a time.
 
 Deleted photos go to the recycle bin of the shared folder `photo`. If the first one doesn't arrive there, the job stops. The account needs access to that shared folder in File Station.
@@ -67,6 +68,7 @@ To run it on a NAS, see [docs/deploy.md](docs/deploy.md).
 | `SECRETS_DIR` | environment | Folder with the files below. Default `secrets`. |
 | `SYNOLOGY_URL` | environment | Address of DSM, `https` only. |
 | `ALLOW_WRITES` | environment | Enable two-step write tools (`plan_write` / `apply_write`). Default `false`. |
+| `FILE_FOLDERS` | environment | Folders in which `plan_file_move` may move files, such as `/homes/ada/Documents`, separated by `;`. Default: none. |
 | `mcp_token` | secrets folder | Token that MCP clients must send. At least 32 characters. |
 | `synology_username` | secrets folder | DSM account made just for this server. |
 | `synology_password` | secrets folder | Password of that account. |
