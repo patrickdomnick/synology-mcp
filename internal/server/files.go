@@ -23,6 +23,11 @@ const (
 	riskFiles     = "Moves files on the NAS; a sync such as Cloud Sync carries that on to the cloud. Nothing is deleted or overwritten: a file whose new name is taken stays where it is."
 )
 
+// fileMovePause lets Cloud Sync carry the new name to the cloud before the file moves on.
+// Both within a second arrive there as a new file and a deletion, which loses share
+// links and older versions.
+var fileMovePause = 15 * time.Second
+
 // fileMover moves single files inside the folders that the settings name.
 type fileMover struct {
 	*photoPlanner
@@ -241,6 +246,13 @@ func (m *fileMover) move(ctx context.Context, move fileMoveItem) error {
 			} else if there == nil {
 				if err := m.client.PhotoCall(ctx, fileFolder, "create", map[string]any{"folder_path": []string{path.Dir(newDir)}, "name": []string{path.Base(newDir)}, "force_parent": false}, nil); err != nil {
 					return err
+				}
+			}
+			if at != move.From {
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-time.After(fileMovePause):
 				}
 			}
 			return m.moveFile(ctx, at, newDir)

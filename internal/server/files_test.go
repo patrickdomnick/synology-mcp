@@ -5,6 +5,8 @@ import (
 	"testing"
 )
 
+func init() { fileMovePause = 0 }
+
 func docs() *fakeLibrary {
 	library := sampleLibrary()
 	library.folders[20], library.folders[21], library.folders[22] = "/Docs", "/Docs/Inbox", "/Docs/Tax"
